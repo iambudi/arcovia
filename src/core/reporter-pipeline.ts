@@ -3,12 +3,13 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { AnalysisReport } from "../domain/index.js";
-import type {
-  AnalysisBenchmarkProfile,
-  AnalysisJsonHistoryPoint,
-  ConsoleReporter,
-  HtmlReporter,
-  JsonReporter,
+import {
+  type AnalysisBenchmarkProfile,
+  type AnalysisJsonHistoryPoint,
+  type ConsoleReporter,
+  createAnalysisJson,
+  type HtmlReporter,
+  type JsonReporter,
 } from "../reporters/index.js";
 import {
   archiveName,
@@ -135,18 +136,23 @@ export class ReporterPipeline {
           .slice(-7),
         nodeVersion: report.metadata.nodeVersion,
       };
+      const jsonOptions = { ...reportOptions, os: "unknown", platform: "unknown" };
+      const artifact =
+        options.json && options.html ? createAnalysisJson(report, jsonOptions) : undefined;
       if (options.json) {
-        await this.dependencies.jsonReporter.write(join(staging, "analysis.json"), report, {
-          ...reportOptions,
-          os: "unknown",
-          platform: "unknown",
-        });
+        await this.dependencies.jsonReporter.write(
+          join(staging, "analysis.json"),
+          report,
+          jsonOptions,
+          artifact,
+        );
       }
       if (options.html) {
         await this.dependencies.htmlReporter.write(
           join(staging, "report.html"),
           report,
           reportOptions,
+          artifact,
         );
       }
       await publishReports(directory, staging, replacements);

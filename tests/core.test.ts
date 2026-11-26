@@ -23,6 +23,7 @@ import {
   type ProjectModel,
   WorkspaceType,
 } from "../src/domain/index.js";
+import { HtmlReporter, JsonReporter, validateAnalysisJson } from "../src/reporters/index.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
@@ -228,6 +229,50 @@ describe("ReporterPipeline", () => {
         "err:diagnostic\n",
         `out:Open HTML report: ${pathToFileURL(resolve(directory, "report.html")).href}\n`,
       ]);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("prepares the analysis once for both formats and preserves valid JSON and HTML escaping", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-report-shared-"));
+    try {
+      const pipeline = createPipeline({
+        htmlReporter: new HtmlReporter(),
+        jsonReporter: new JsonReporter(),
+      });
+      const findings = vi.fn(() => report.findings);
+      const tracedReport = {
+        ...report,
+        project: { ...report.project, name: "<fixture & data>" },
+        get findings() {
+          return findings();
+        },
+      };
+      await pipeline.execute(tracedReport, {
+        console: false,
+        json: true,
+        outputDirectory: join(directory, "json-only"),
+      });
+      const singleFormatReads = findings.mock.calls.length;
+      expect(singleFormatReads).toBeGreaterThan(0);
+      findings.mockClear();
+
+      await pipeline.execute(tracedReport, {
+        console: false,
+        html: true,
+        json: true,
+        outputDirectory: directory,
+      });
+      expect(findings).toHaveBeenCalledTimes(singleFormatReads);
+
+      const json = JSON.parse(await readFile(join(directory, "analysis.json"), "utf8")) as unknown;
+      const html = await readFile(join(directory, "report.html"), "utf8");
+      const embedded = html.match(/<script>window\.__ARCOVIA_ANALYSIS__=(.*);<\/script>/u)?.[1];
+      if (embedded === undefined) throw new Error("Missing embedded analysis.");
+      expect(embedded).toContain("\\u003cfixture \\u0026 data\\u003e");
+      expect(JSON.parse(embedded)).toEqual(json);
+      validateAnalysisJson(json);
     } finally {
       await rm(directory, { force: true, recursive: true });
     }

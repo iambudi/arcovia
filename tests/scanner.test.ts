@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FrameworkType, PackageManager, WorkspaceType } from "../src/domain/index.js";
 import { normalizePath, ProjectNotFoundError, ProjectScanner } from "../src/scanner/index.js";
@@ -110,6 +110,36 @@ describe("ProjectScanner", () => {
     expect(project.files.map((file) => file.relativePath)).toEqual([
       "reopened/keep.ts",
       "src/keep.ts",
+    ]);
+  });
+
+  it("reuses the compiled custom glob within a scan and reloads it on the next scan", async () => {
+    const projectPath = await createProject({
+      ".arcoviaignore": "generated/**.ts\n",
+      "package.json": '{"name":"compiled-globs"}',
+      "generated/one.ts": "",
+      "generated/nested/two.ts": "",
+      "src/keep.ts": "",
+    });
+    const scanner = new ProjectScanner();
+    const globSource = /(^|.*\/)generated\/.*\.ts$/u.source;
+    const regexTest = vi.spyOn(RegExp.prototype, "test");
+    try {
+      const { files } = await scanner.scan({ projectPath, ignore: ["generated/**.ts"] });
+      const globUses = regexTest.mock.contexts.filter(
+        (regex) => regex instanceof RegExp && regex.source === globSource,
+      );
+      expect(globUses.length).toBeGreaterThan(1);
+      expect(new Set(globUses).size).toBe(1);
+      expect(files.map(({ relativePath }) => relativePath)).toEqual(["src/keep.ts"]);
+    } finally {
+      regexTest.mockRestore();
+    }
+    await writeFile(join(projectPath, ".arcoviaignore"), "src/*.ts\n");
+    const resumed = await scanner.scan({ projectPath });
+    expect(resumed.files.map(({ relativePath }) => relativePath)).toEqual([
+      "generated/nested/two.ts",
+      "generated/one.ts",
     ]);
   });
 

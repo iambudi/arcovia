@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { AnalysisReport } from "../../domain/index.js";
 import {
   type AnalysisBenchmarkProfile,
+  type AnalysisJsonFile,
   type AnalysisJsonHistoryPoint,
   createAnalysisJson,
 } from "../analysis-json/index.js";
@@ -52,16 +53,22 @@ async function toPngDataUrl(name: "icon.png" | "logo.png"): Promise<string> {
 
 /** Embeds the prebuilt React application with sanitized analysis data in one offline HTML file. */
 export class HtmlReporter {
-  public async render(report: AnalysisReport, options: HtmlReporterOptions = {}): Promise<string> {
-    const artifact = createAnalysisJson(report, {
-      ...(options.benchmark === undefined ? {} : { benchmark: options.benchmark }),
-      cliVersion: options.cliVersion ?? report.version,
-      engineVersion: options.engineVersion ?? report.version,
-      ...(options.history === undefined ? {} : { history: options.history }),
-      nodeVersion: options.nodeVersion ?? report.metadata.nodeVersion,
-      os: options.os ?? "unknown",
-      platform: options.platform ?? "unknown",
-    });
+  public async render(
+    report: AnalysisReport,
+    options: HtmlReporterOptions = {},
+    prepared?: AnalysisJsonFile,
+  ): Promise<string> {
+    const artifact =
+      prepared ??
+      createAnalysisJson(report, {
+        ...(options.benchmark === undefined ? {} : { benchmark: options.benchmark }),
+        cliVersion: options.cliVersion ?? report.version,
+        engineVersion: options.engineVersion ?? report.version,
+        ...(options.history === undefined ? {} : { history: options.history }),
+        nodeVersion: options.nodeVersion ?? report.metadata.nodeVersion,
+        os: options.os ?? "unknown",
+        platform: options.platform ?? "unknown",
+      });
     const [css, script] = await Promise.all([
       readFile(resolveReportAsset("app.css"), "utf8"),
       readFile(resolveReportAsset("app.js"), "utf8"),
@@ -91,8 +98,9 @@ export class HtmlReporter {
     outputPath: string,
     report: AnalysisReport,
     options: HtmlReporterOptions = {},
+    artifact?: AnalysisJsonFile,
   ): Promise<void> {
-    await writeFile(outputPath, await this.render(report, options), "utf8");
+    await writeFile(outputPath, await this.render(report, options, artifact), "utf8");
   }
 }
 

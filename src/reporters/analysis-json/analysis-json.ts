@@ -700,7 +700,10 @@ export function serializeAnalysisJson(
   report: AnalysisReport,
   options: AnalysisJsonOptions,
 ): string {
-  const artifact = createAnalysisJson(report, options);
+  return serializeArtifact(createAnalysisJson(report, options));
+}
+
+function serializeArtifact(artifact: AnalysisJsonFile): string {
   validateAnalysisJson(artifact);
   return `${JSON.stringify(artifact, null, 2)}\n`;
 }
@@ -710,6 +713,7 @@ export async function writeAnalysisJson(
   outputPath: string,
   report: AnalysisReport,
   options: AnalysisJsonOptions,
+  artifact = createAnalysisJson(report, options),
 ): Promise<void> {
-  await writeFile(outputPath, serializeAnalysisJson(report, options), "utf8");
+  await writeFile(outputPath, serializeArtifact(artifact), "utf8");
 }

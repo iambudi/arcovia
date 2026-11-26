@@ -56,7 +56,7 @@ interface ScanCounters {
 }
 
 interface IgnoreRules {
-  readonly arcovia: readonly string[];
+  readonly arcovia: readonly RegExp[];
   readonly git: Ignore | undefined;
 }
 
@@ -173,7 +173,10 @@ export class ProjectScanner {
     const gitIgnore = await readOptionalFile(join(projectRoot, ".gitignore"));
 
     return {
-      arcovia: [...commandPatterns, ...parseArcoviaIgnore(arcoviaIgnore)],
+      arcovia: Array.from(
+        new Set([...commandPatterns, ...parseArcoviaIgnore(arcoviaIgnore)]),
+        globToRegExp,
+      ),
       git: gitIgnore === undefined ? undefined : ignore({ ignorecase: false }).add(gitIgnore),
     };
   }
@@ -464,17 +467,17 @@ function isGitPath(path: string): boolean {
 function shouldIgnoreDirectory(
   name: string,
   relativePath: string,
-  patterns: readonly string[],
+  patterns: readonly RegExp[],
 ): boolean {
   return IGNORED_DIRECTORIES.has(name) || matchesIgnorePattern(relativePath, patterns);
 }
 
-function shouldIgnoreFile(relativePath: string, patterns: readonly string[]): boolean {
+function shouldIgnoreFile(relativePath: string, patterns: readonly RegExp[]): boolean {
   return relativePath.endsWith(".d.ts") || matchesIgnorePattern(relativePath, patterns);
 }
 
-function matchesIgnorePattern(path: string, patterns: readonly string[]): boolean {
-  return patterns.some((pattern) => globToRegExp(pattern).test(path));
+function matchesIgnorePattern(path: string, patterns: readonly RegExp[]): boolean {
+  return patterns.some((pattern) => pattern.test(path));
 }
 
 function globToRegExp(pattern: string): RegExp {

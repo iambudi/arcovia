@@ -2,6 +2,7 @@ import type { AnalysisReport } from "../domain/index.js";
 
 import {
   type AnalysisBenchmarkProfile,
+  type AnalysisJsonFile,
   type AnalysisJsonHistoryPoint,
   writeAnalysisJson,
 } from "./analysis-json/index.js";
@@ -23,7 +24,8 @@ export class JsonReporter {
     outputPath: string,
     report: AnalysisReport,
     options: JsonReporterOptions,
+    artifact?: AnalysisJsonFile,
   ): Promise<void> {
-    await writeAnalysisJson(outputPath, report, options);
+    await writeAnalysisJson(outputPath, report, options, artifact);
   }
 }
