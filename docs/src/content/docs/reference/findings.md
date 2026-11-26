@@ -7,11 +7,13 @@ Arcovia looks for signals that make a React or Next.js codebase harder to unders
 
 ## Architecture and dependencies
 
-- Circular module dependencies
+- Circular runtime module dependencies
 - Orphan modules
 - Deep dependency chains
 - High fan-in and fan-out modules
 - God modules
+
+Explicit `import type` and `export type` declarations stay in the dependency graph. They do not close runtime cycles or trigger the critical cycle penalty.
 
 ## Imports and exports
 

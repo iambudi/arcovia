@@ -285,6 +285,59 @@ describe("Arcovia CLI", () => {
     }
   });
 
+  it.each([
+    {
+      name: "runtime imports",
+      dependency: 'import { b } from "./b.js"; export const a = () => b;',
+      cycles: 1,
+    },
+    {
+      name: "a type-only import",
+      dependency: 'import type { B } from "./b.js"; export const a: B = 1;',
+      cycles: 0,
+    },
+    {
+      name: "a type-only re-export",
+      dependency: 'export type { B } from "./b.js"; export const a = 1;',
+      cycles: 0,
+    },
+  ])("scores circular dependencies through $name", async ({ dependency, cycles }) => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-runtime-cycles-"));
+    try {
+      await writeFile(join(directory, "package.json"), '{"name":"runtime-cycle-fixture"}');
+      await writeFile(join(directory, "a.ts"), dependency);
+      await writeFile(
+        join(directory, "b.ts"),
+        'import { a } from "./a.js"; export type B = number; export const b = () => a;',
+      );
+
+      const runtime = createDefaultDependencies();
+      const { dependencies } = createDependencies({
+        commandRunner: runtime.commandRunner,
+        currentDirectory: () => directory,
+        fileSystem: runtime.fileSystem,
+      });
+      expect(await run(["node", "arcovia", "analyze", "--json"], dependencies)).toBe(
+        ExitCode.Success,
+      );
+
+      const report = JSON.parse(
+        await readFile(join(directory, ".arcovia-report", "analysis.json"), "utf8"),
+      ) as AnalysisJsonFile;
+      expect(report.graph.edges).toHaveLength(2);
+      expect(report.graph.statistics.cycles).toBe(cycles);
+      expect(report.summary.critical).toBe(cycles);
+      expect(report.score.breakdown.criticalRiskAdjustment).toBe(cycles === 0 ? 0 : 10);
+      expect(
+        report.findings
+          .filter(({ ruleId }) => ruleId === "no-circular-imports")
+          .map(({ severity }) => severity),
+      ).toEqual(cycles === 0 ? [] : ["critical"]);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
   it("reports one policy violation per re-export declaration at its starting position", async () => {
     const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-policy-reexports-"));
     try {

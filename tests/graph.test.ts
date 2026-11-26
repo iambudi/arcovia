@@ -111,6 +111,36 @@ describe("ArchitectureGraphBuilder", () => {
     expect(graph.statistics.connectedComponents).toBe(1);
   });
 
+  it("counts a deduplicated edge as runtime when any declaration loads it at runtime", () => {
+    const modules = [
+      createModule("a", "file-a", "src/a.ts"),
+      createModule("b", "file-b", "src/b.ts"),
+      createModule("c", "file-c", "src/c.ts"),
+    ];
+    const typeOnly = { ...createImport("file-a", "./b"), isTypeOnly: true };
+    const runtime = createImport("file-a", "./b");
+    const returnEdge = createImport("file-b", "./a");
+    const typeOnlyTail = { ...createImport("file-b", "./c"), isTypeOnly: true };
+    const builder = new ArchitectureGraphBuilder();
+
+    const graph = builder.build(createModel(modules, [typeOnly, returnEdge, typeOnlyTail]));
+    expect(graph.cycles).toEqual([]);
+    expect(graph.edges).toHaveLength(3);
+    expect(graph.orphans).toEqual([]);
+    expect(graph.statistics.maxDepth).toBe(1);
+
+    for (const declarations of [
+      [typeOnly, runtime],
+      [runtime, typeOnly],
+    ]) {
+      const mixed = builder.build(
+        createModel(modules, [...declarations, returnEdge, typeOnlyTail]),
+      );
+      expect(mixed.cycles.map(({ nodes }) => nodes)).toEqual([["a", "b"]]);
+      expect(mixed.edges).toEqual(graph.edges);
+    }
+  });
+
   it("does not classify direct self imports as circular dependencies", () => {
     const model = createModel(
       [

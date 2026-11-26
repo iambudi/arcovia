@@ -31,7 +31,7 @@ export class ArchitectureGraphBuilder {
   ): ArchitectureGraph {
     const moduleByFileId = new Map(model.modules.map((module) => [module.fileId, module]));
     const nodes = new Map(model.modules.map((module) => [module.id, createModuleNode(module)]));
-    const edges = buildEdges(
+    const { edges, typeOnlyEdgeIds } = buildEdges(
       [...model.imports, ...reExportDependencies(model)],
       moduleByFileId,
       resolveDependency,
@@ -41,7 +41,17 @@ export class ArchitectureGraphBuilder {
     const immutableEdges = [...edges.values()].sort(sortById);
     validateGraph(immutableNodes, immutableEdges);
     const adjacency = createAdjacency(immutableNodes, immutableEdges);
-    const { cycles, finished } = traceDependencies(adjacency);
+    // Structural metrics follow every edge. Cycle findings follow runtime edges.
+    const hasTypeOnlyEdges = typeOnlyEdgeIds.size > 0;
+    const walk = traceDependencies(adjacency, !hasTypeOnlyEdges);
+    const cycles = hasTypeOnlyEdges
+      ? traceDependencies(
+          createAdjacency(
+            immutableNodes,
+            immutableEdges.filter((edge) => !typeOnlyEdgeIds.has(edge.id)),
+          ),
+        ).cycles
+      : walk.cycles;
     const orphans = immutableNodes
       .filter(
         (node) =>
@@ -61,7 +71,7 @@ export class ArchitectureGraphBuilder {
         cycles,
         orphans,
         adjacency,
-        finished,
+        walk.finished,
       ),
     };
   }
@@ -84,8 +94,9 @@ function buildEdges(
   moduleByFileId: ReadonlyMap<string, Module>,
   resolveModule: DependencyResolver,
   nodes: Map<string, GraphNode>,
-): Map<string, GraphEdge> {
+): { readonly edges: Map<string, GraphEdge>; readonly typeOnlyEdgeIds: ReadonlySet<string> } {
   const edges = new Map<string, GraphEdge>();
+  const typeOnlyEdgeIds = new Set<string>();
   for (const statement of imports) {
     const source = moduleByFileId.get(statement.fileId);
     if (source === undefined) continue;
@@ -97,8 +108,15 @@ function buildEdges(
     if (!nodes.has(target.id)) nodes.set(target.id, target.node);
     const edgeKey = `${source.id}:${target.id}`;
     const existing = edges.get(edgeKey);
+    const id = existing?.id ?? createId(`edge:${edgeKey}`);
+    // A single runtime declaration is enough to make the deduplicated edge a runtime dependency.
+    if (!statement.isTypeOnly) {
+      typeOnlyEdgeIds.delete(id);
+    } else if (existing === undefined) {
+      typeOnlyEdgeIds.add(id);
+    }
     edges.set(edgeKey, {
-      id: createId(`edge:${edgeKey}`),
+      id,
       isBroken: target.isBroken,
       isDynamic: existing?.isDynamic === true || statement.isDynamic,
       isExternal: target.isExternal,
@@ -107,7 +125,7 @@ function buildEdges(
       type: EdgeType.Import,
     });
   }
-  return edges;
+  return { edges, typeOnlyEdgeIds };
 }
 
 function reExportDependencies(model: ProjectModel): readonly ImportStatement[] {
@@ -196,7 +214,10 @@ function createAdjacency(nodes: readonly GraphNode[], edges: readonly GraphEdge[
   return { children, parents };
 }
 
-function traceDependencies(adjacency: Adjacency): {
+function traceDependencies(
+  adjacency: Adjacency,
+  collectCycles = true,
+): {
   readonly cycles: readonly GraphCycle[];
   readonly finished: readonly string[];
 } {
@@ -226,9 +247,11 @@ function traceDependencies(adjacency: Adjacency): {
       if (child === frame.node) continue;
       const index = active.get(child);
       if (index !== undefined) {
-        const nodes = canonicalizeCycle(stack.slice(index).map(({ node }) => node));
-        const id = createId(`cycle:${nodes.join(":")}`);
-        cycles.set(id, { id, length: nodes.length, nodes });
+        if (collectCycles) {
+          const nodes = canonicalizeCycle(stack.slice(index).map(({ node }) => node));
+          const id = createId(`cycle:${nodes.join(":")}`);
+          cycles.set(id, { id, length: nodes.length, nodes });
+        }
       } else if (!visited.has(child)) {
         enter(child);
       }

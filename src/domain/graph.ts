@@ -43,7 +43,7 @@ export interface GraphEdge {
   readonly type: EdgeType;
 }
 
-/** A circular path found in the architecture graph. */
+/** A circular path made up of runtime dependencies in the architecture graph. */
 export interface GraphCycle {
   readonly id: string;
   readonly length: number;

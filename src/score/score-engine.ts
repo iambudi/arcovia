@@ -192,7 +192,9 @@ function createStrengths(
   const strengths: string[] = [];
   if (input.model.modules.length === 0) return strengths;
   if (input.graph.cycles.length === 0) {
-    strengths.push(`No circular dependencies across ${input.model.modules.length} parsed modules.`);
+    strengths.push(
+      `No circular runtime dependencies across ${input.model.modules.length} parsed modules.`,
+    );
   }
   if (!findings.some((finding) => finding.severity === Severity.Critical)) {
     strengths.push("No critical architecture findings were detected.");
@@ -233,7 +235,9 @@ function createScoreSummary(
     ...(critical > 0
       ? [`${critical} critical ${critical === 1 ? "finding needs" : "findings need"} attention.`]
       : []),
-    ...(cycles > 0 ? [`Detected ${cycles} dependency ${cycles === 1 ? "cycle" : "cycles"}.`] : []),
+    ...(cycles > 0
+      ? [`Detected ${cycles} runtime dependency ${cycles === 1 ? "cycle" : "cycles"}.`]
+      : []),
     ...(lowestCategory === undefined
       ? []
       : [`Lowest category score: ${lowestCategory.category} at ${lowestCategory.score}/100.`]),
