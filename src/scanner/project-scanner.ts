@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import ignore, { type Ignore } from "ignore";
 
 import {
   FrameworkType,
@@ -54,6 +55,11 @@ interface ScanCounters {
   workspacePackages: number;
 }
 
+interface IgnoreRules {
+  readonly arcovia: readonly string[];
+  readonly git: Ignore | undefined;
+}
+
 /** Optional logger used to report recoverable discovery errors. */
 export interface ScannerLogger {
   warn(message: string): void;
@@ -68,7 +74,7 @@ export class ProjectScanner {
     const startedAt = performance.now();
     const projectRoot = await this.findProjectRoot(options.projectPath);
     const packageJson = await this.readPackageJson(projectRoot);
-    const ignorePatterns = await this.loadIgnorePatterns(projectRoot, options.ignore ?? []);
+    const ignoreRules = await this.loadIgnoreRules(projectRoot, options.ignore ?? []);
     const counters: ScanCounters = {
       directories: 0,
       hiddenFiles: 0,
@@ -77,7 +83,7 @@ export class ProjectScanner {
       totalFiles: 0,
       workspacePackages: 0,
     };
-    const files = await this.discoverFiles(projectRoot, options, ignorePatterns, counters);
+    const files = await this.discoverFiles(projectRoot, options, ignoreRules, counters);
     const workspace = await this.detectWorkspace(projectRoot);
 
     return {
@@ -149,25 +155,36 @@ export class ProjectScanner {
     }
   }
 
-  private async loadIgnorePatterns(
+  private async loadIgnoreRules(
     projectRoot: string,
     commandPatterns: readonly string[],
-  ): Promise<readonly string[]> {
+  ): Promise<IgnoreRules> {
     const arcoviaIgnore = await readOptionalFile(join(projectRoot, ".arcoviaignore"));
     const gitIgnore = await readOptionalFile(join(projectRoot, ".gitignore"));
 
-    return [...commandPatterns, ...parseIgnoreFile(arcoviaIgnore), ...parseIgnoreFile(gitIgnore)];
+    return {
+      arcovia: [...commandPatterns, ...parseArcoviaIgnore(arcoviaIgnore)],
+      git: gitIgnore === undefined ? undefined : ignore({ ignorecase: false }).add(gitIgnore),
+    };
   }
 
   private async discoverFiles(
     projectRoot: string,
     options: ScanOptions,
-    ignorePatterns: readonly string[],
+    ignoreRules: IgnoreRules,
     counters: ScanCounters,
   ): Promise<readonly ProjectFile[]> {
     const stack = [projectRoot];
     const visitedDirectories = new Set<string>();
     const files: ProjectFile[] = [];
+    const gitRoot =
+      options.followSymlinks && ignoreRules.git !== undefined
+        ? await realpath(projectRoot)
+        : projectRoot;
+    const gitPath = (absolutePath: string, relativePath: string): string =>
+      gitRoot !== projectRoot && relativePath !== "" && !isGitPath(relativePath)
+        ? normalizePath(relative(gitRoot, absolutePath))
+        : relativePath;
     const maxFileSize =
       options.maxFileSizeMB === undefined
         ? DEFAULT_MAX_FILE_SIZE_BYTES
@@ -176,6 +193,16 @@ export class ProjectScanner {
     while (stack.length > 0) {
       const directory = stack.pop();
       if (directory === undefined) {
+        continue;
+      }
+
+      if (
+        directory !== projectRoot &&
+        isGitIgnored(
+          ignoreRules.git,
+          `${gitPath(directory, normalizePath(relative(projectRoot, directory)))}/`,
+        )
+      ) {
         continue;
       }
 
@@ -210,12 +237,14 @@ export class ProjectScanner {
         }
 
         if (entry.isSymbolicLink()) {
-          await this.handleSymlink(absolutePath, stack, options, visitedDirectories);
+          if (!isGitIgnored(ignoreRules.git, gitPath(absolutePath, relativePath))) {
+            await this.handleSymlink(absolutePath, stack, options, visitedDirectories);
+          }
           continue;
         }
 
         if (entry.isDirectory()) {
-          if (!shouldIgnoreDirectory(entry.name, relativePath, ignorePatterns)) {
+          if (!shouldIgnoreDirectory(entry.name, relativePath, ignoreRules.arcovia)) {
             stack.push(absolutePath);
           }
           continue;
@@ -230,7 +259,11 @@ export class ProjectScanner {
           counters.workspacePackages += 1;
         }
         const extension = extname(entry.name).toLowerCase();
-        if (!SOURCE_EXTENSIONS.has(extension) || shouldIgnoreFile(relativePath, ignorePatterns)) {
+        if (
+          !SOURCE_EXTENSIONS.has(extension) ||
+          shouldIgnoreFile(relativePath, ignoreRules.arcovia) ||
+          isGitIgnored(ignoreRules.git, gitPath(absolutePath, relativePath))
+        ) {
           counters.ignoredFiles += 1;
           continue;
         }
@@ -398,7 +431,7 @@ function isTestFile(name: string): boolean {
   return /\.(test|spec)\.[^.]+$/u.test(name);
 }
 
-function parseIgnoreFile(content: string | undefined): readonly string[] {
+function parseArcoviaIgnore(content: string | undefined): readonly string[] {
   if (content === undefined) {
     return [];
   }
@@ -407,6 +440,15 @@ function parseIgnoreFile(content: string | undefined): readonly string[] {
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith("#") && !line.startsWith("!"));
+}
+
+function isGitIgnored(rules: Ignore | undefined, path: string): boolean {
+  // Followed symlinks can lead outside the root, where its .gitignore does not apply.
+  return rules !== undefined && isGitPath(path) && rules.ignores(path);
+}
+
+function isGitPath(path: string): boolean {
+  return !isAbsolute(path) && ignore.isPathValid(path);
 }
 
 function shouldIgnoreDirectory(

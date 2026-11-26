@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -54,6 +54,65 @@ describe("ProjectScanner", () => {
     expect(project.id).toHaveLength(64);
   });
 
+  it("applies directory-only and root-anchored .gitignore patterns", async () => {
+    const projectPath = await createProject({
+      ".gitignore": "vendor/\nartifacts.ts/\n/root-only/\n",
+      "package.json": '{"name":"ignored-directories"}',
+      "vendor/root.ts": "",
+      "src/vendor/nested.ts": "",
+      "artifacts.ts/generated.ts": "",
+      "src/artifacts.ts": "",
+      "root-only/root.ts": "",
+      "src/root-only/keep.ts": "",
+      "vendor.ts": "",
+    });
+
+    const project = await new ProjectScanner().scan({ projectPath });
+
+    expect(project.files.map((file) => file.relativePath)).toEqual([
+      "src/artifacts.ts",
+      "src/root-only/keep.ts",
+      "vendor.ts",
+    ]);
+    expect(project.metadata.directories).toBe(3);
+  });
+
+  it("honors ordered negation without re-including a child of an excluded directory", async () => {
+    const projectPath = await createProject({
+      ".gitignore": [
+        "src/*.ts",
+        "!src/keep*.ts",
+        "src/keep-private.ts",
+        "generated/",
+        "!generated/keep.ts",
+        "reopened/",
+        "!reopened/",
+        "reopened/*",
+        "!reopened/keep.ts",
+      ].join("\n"),
+      ".arcoviaignore": "src/keep-arcovia.ts\n",
+      "package.json": '{"name":"gitignore-negation"}',
+      "generated/keep.ts": "",
+      "reopened/drop.ts": "",
+      "reopened/keep.ts": "",
+      "src/drop.ts": "",
+      "src/keep-arcovia.ts": "",
+      "src/keep-command.ts": "",
+      "src/keep-private.ts": "",
+      "src/keep.ts": "",
+    });
+
+    const project = await new ProjectScanner().scan({
+      ignore: ["src/keep-command.ts"],
+      projectPath,
+    });
+
+    expect(project.files.map((file) => file.relativePath)).toEqual([
+      "reopened/keep.ts",
+      "src/keep.ts",
+    ]);
+  });
+
   it("detects Next.js, pnpm, and a pnpm workspace", async () => {
     const projectPath = await createProject({
       "package.json": '{"name":"workspace","dependencies":{"next":"15.0.0","react":"19.0.0"}}',
@@ -95,6 +154,24 @@ describe("ProjectScanner", () => {
 
     expect(withoutLinks.files).toHaveLength(1);
     expect(withLinks.files).toHaveLength(1);
+  });
+
+  it("applies root .gitignore rules to followed directories only inside the project", async () => {
+    const projectPath = await createProject({
+      ".gitignore": "*.ts\nvendor/\n!vendor/keep.ts\n",
+      "package.json": '{"name":"linked-project"}',
+      "src/ignored.ts": "",
+      "vendor/keep.ts": "",
+    });
+    const outside = await createProject({ "linked.ts": "" });
+    await symlink(outside, join(projectPath, "external"), "junction");
+    await symlink(join(projectPath, "vendor"), join(projectPath, "linked-vendor"), "junction");
+
+    const project = await new ProjectScanner().scan({ followSymlinks: true, projectPath });
+
+    expect(project.files.map((file) => file.absolutePath)).toEqual([
+      normalizePath(join(await realpath(outside), "linked.ts")),
+    ]);
   });
 
   it("throws a typed error when a project root cannot be found", async () => {
