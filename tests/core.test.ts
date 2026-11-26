@@ -197,6 +197,8 @@ describe("ReporterPipeline", () => {
     project: { id: project.id },
     summary: { overallScore: 70 },
   });
+  const htmlArtifact = (json: string): string =>
+    `<script>window.__ARCOVIA_ANALYSIS__=${json};</script>`;
 
   function createPipeline(
     overrides: Partial<ConstructorParameters<typeof ReporterPipeline>[0]> = {},
@@ -350,9 +352,9 @@ describe("ReporterPipeline", () => {
     const legacyHtml = "report-2026-07-16T10-30-45-123Z.html";
     try {
       await writeFile(join(directory, "analysis.json"), previousAnalysis);
-      await writeFile(join(directory, "report.html"), "previous html");
+      await writeFile(join(directory, "report.html"), htmlArtifact(previousAnalysis));
       await writeFile(join(directory, legacyJson), previousAnalysis);
-      await writeFile(join(directory, legacyHtml), "legacy html");
+      await writeFile(join(directory, legacyHtml), htmlArtifact(previousAnalysis));
       const pipeline = createPipeline({
         jsonReporter: {
           write: async (path, _report, options) => {
@@ -371,10 +373,43 @@ describe("ReporterPipeline", () => {
         previousAnalysis,
       );
       expect(await readFile(join(directory, "history", archivedHtml), "utf8")).toBe(
-        "previous html",
+        htmlArtifact(previousAnalysis),
       );
       expect(await readFile(join(directory, legacyJson), "utf8")).toBe(previousAnalysis);
-      expect(await readFile(join(directory, legacyHtml), "utf8")).toBe("legacy html");
+      expect(await readFile(join(directory, legacyHtml), "utf8")).toBe(
+        htmlArtifact(previousAnalysis),
+      );
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("keeps timeline points without linking HTML from another project or run", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-report-pairing-"));
+    try {
+      const history = join(directory, "history");
+      await mkdir(history);
+      await writeFile(join(directory, "analysis.json"), previousAnalysis);
+      await writeFile(join(directory, "report.html"), "unverifiable HTML");
+      for (const [suffix, html] of [
+        ["foreign", previousAnalysis.replace('"id":"project"', '"id":"foreign"')],
+        ["older-run", previousAnalysis.replace("2026-07-17", "2026-07-16")],
+      ] as const) {
+        await writeFile(join(history, `analysis-${suffix}.json`), previousAnalysis);
+        await writeFile(join(history, `report-${suffix}.html`), htmlArtifact(html));
+      }
+      const pipeline = createPipeline({
+        jsonReporter: {
+          write: async (path, _report, options) => {
+            expect(options.history).toEqual(
+              Array(3).fill({ generatedAt: "2026-07-17T10:30:45.123Z", overallScore: 70 }),
+            );
+            await writeFile(path, "current json");
+          },
+        },
+      });
+      await pipeline.execute(report, { html: true, json: true, outputDirectory: directory });
+      expect(await readFile(join(history, archivedHtml), "utf8")).toBe("unverifiable HTML");
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
@@ -404,7 +439,7 @@ describe("ReporterPipeline", () => {
       }
       const legacyHtml = `report-${suffix(46)}.html`;
       await writeFile(join(directory, `analysis-${suffix(46)}.json`), archive(96, date(46)));
-      await writeFile(join(directory, legacyHtml), "legacy html");
+      await writeFile(join(directory, legacyHtml), htmlArtifact(archive(96, date(46))));
       const pipeline = createPipeline({
         jsonReporter: {
           write: async (path, _report, options) => {
@@ -422,7 +457,10 @@ describe("ReporterPipeline", () => {
       vi.mocked(readFile).mockClear();
       await pipeline.execute(report, { json: true, outputDirectory: directory });
       const reads = vi.mocked(readFile).mock.calls.map(([path]) => path);
-      expect(reads).toHaveLength(32);
+      expect(reads.filter((path) => String(path).endsWith(".json"))).toHaveLength(32);
+      expect(reads.filter((path) => String(path).endsWith(".html"))).toEqual([
+        join(directory, legacyHtml),
+      ]);
       expect(reads).not.toContain(join(history, `analysis-${suffix(1)}.json`));
     } finally {
       await rm(directory, { force: true, recursive: true });

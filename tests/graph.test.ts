@@ -300,12 +300,12 @@ describe("ArchitectureGraphBuilder", () => {
     expect(graph.edges.every((edge) => !edge.isBroken && !edge.isExternal)).toBe(true);
   });
 
-  it("retains the fallback for extensionless .mts files and directory entry points", () => {
+  it.each(["mts", "cts"])("resolves .%s files and indexes without extensions", (extension) => {
     const model = createModel(
       [
         createModule("app", "app-file", "src/app.ts"),
-        createModule("service", "service-file", "src/service.mts"),
-        createModule("utils", "utils-file", "src/utils/index.mts"),
+        createModule("service", "service-file", `src/service.${extension}`),
+        createModule("utils", "utils-file", `src/utils/index.${extension}`),
       ],
       [createImport("app-file", "./service"), createImport("app-file", "./utils")],
     );

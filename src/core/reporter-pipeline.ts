@@ -112,21 +112,26 @@ export class ReporterPipeline {
         };
       });
       const history = await readArchiveHistory(directory, projectId);
-      if (previous !== undefined) {
-        history.push({
-          ...previous,
-          ...(previousHtml && htmlSuffix === suffix
-            ? { reportPath: `history/${archiveName("report.html", suffix)}` }
-            : {}),
-        });
-      }
+      if (previous !== undefined) history.push(previous);
+      const recent = history
+        .sort((left, right) => left.generatedAt.localeCompare(right.generatedAt))
+        .slice(-7);
       const reportOptions = {
         ...(options.benchmark === undefined ? {} : { benchmark: options.benchmark }),
         cliVersion: options.cliVersion ?? report.version,
         engineVersion: report.version,
-        history: history
-          .sort((left, right) => left.generatedAt.localeCompare(right.generatedAt))
-          .slice(-7),
+        history: await Promise.all(
+          recent.map((point) =>
+            point === previous
+              ? {
+                  ...point,
+                  ...(previousHtml && matchesHistoryPoint(html.data, point, projectId)
+                    ? { reportPath: `history/${archiveName("report.html", htmlSuffix)}` }
+                    : {}),
+                }
+              : verifyArchiveLink(directory, point, projectId),
+          ),
+        ),
         nodeVersion: report.metadata.nodeVersion,
       };
       const jsonOptions = { ...reportOptions, os: "unknown", platform: "unknown" };
@@ -303,6 +308,31 @@ function historyPoint(
     overallScore: value.summary.overallScore,
     ...(reportPath === undefined ? {} : { reportPath }),
   };
+}
+
+async function verifyArchiveLink(
+  directory: string,
+  point: AnalysisJsonHistoryPoint,
+  projectId: string,
+): Promise<AnalysisJsonHistoryPoint> {
+  const { reportPath, ...score } = point;
+  if (reportPath === undefined) return score;
+  try {
+    const html = await readFile(join(directory, reportPath), "utf8");
+    return matchesHistoryPoint(parseReportData(html, "report.html"), point, projectId)
+      ? point
+      : score;
+  } catch {
+    return score;
+  }
+}
+
+function matchesHistoryPoint(
+  data: unknown,
+  point: AnalysisJsonHistoryPoint,
+  projectId: string,
+): boolean {
+  return historyPoint(data, projectId)?.generatedAt === point.generatedAt;
 }
 
 async function readCurrentReport(

@@ -118,11 +118,13 @@ export function createDependencyResolver(
       return module === undefined ? { isLocal: true } : { isLocal: true, module };
     }
     if (source.startsWith(".") && extname(source) === "") {
-      // TypeScript does not try .mts for extensionless imports. Arcovia has
-      // historically recognized those project-local dependencies.
+      // Keep resolving local .mts and .cts files when TypeScript omits them.
       const target = resolve(dirname(containingFile), source);
       const module =
-        moduleByPath.get(key(`${target}.mts`)) ?? moduleByPath.get(key(join(target, "index.mts")));
+        moduleByPath.get(key(`${target}.mts`)) ??
+        moduleByPath.get(key(`${target}.cts`)) ??
+        moduleByPath.get(key(join(target, "index.mts"))) ??
+        moduleByPath.get(key(join(target, "index.cts")));
       return module === undefined ? { isLocal: true } : { isLocal: true, module };
     }
     const conventional = source.startsWith("@/");

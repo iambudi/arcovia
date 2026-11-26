@@ -142,7 +142,7 @@ describe("Arcovia CLI", () => {
       {
         generateHtml: true,
         generateJson: true,
-        projectPath: "/workspace",
+        projectPath: resolve("/workspace"),
         verbose: false,
       },
     ]);
@@ -533,7 +533,9 @@ describe("Arcovia CLI", () => {
     const exitCode = await run(["node", "arcovia", "analyze", "missing-project"], dependencies);
 
     expect(exitCode).toBe(4);
-    expect(output.join("")).toContain("Project not found: /workspace/missing-project");
+    expect(output.join("")).toContain(
+      `Project not found: ${resolve("/workspace", "missing-project")}`,
+    );
     expect(output.join("")).toContain("Run: arcovia analyze ./project");
   });
 
