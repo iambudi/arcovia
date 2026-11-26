@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { loadConfiguration, loadPolicyConfiguration } from "../config/index.js";
@@ -33,7 +34,6 @@ class CoreCommandRunner implements CommandRunner {
   public async analyze(input: AnalyzeProjectInput): Promise<AnalysisReport> {
     const result = await this.engine.analyze({
       logger: this.logger,
-      policyConfiguration: await loadPolicyConfiguration(input.projectPath),
       projectPath: input.projectPath,
     });
     await this.pipeline.execute(result.report, {
@@ -41,7 +41,7 @@ class CoreCommandRunner implements CommandRunner {
       console: false,
       html: input.generateHtml,
       json: input.generateJson,
-      ...(input.outputPath === undefined ? {} : { outputDirectory: input.outputPath }),
+      outputDirectory: input.outputPath ?? join(result.report.project.root, ".arcovia-report"),
     });
     return result.report;
   }
@@ -59,6 +59,7 @@ export function createDefaultDependencies(): CliDependencies {
       version: ARCOVIA_VERSION,
     }),
     graphBuilder: new ArchitectureGraphBuilder(),
+    loadPolicyConfiguration,
     parser: new ProjectParser(),
     policyEngine: new PolicyEngine(),
     ruleConfiguration: { rules: {} },

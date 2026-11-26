@@ -16,18 +16,18 @@ import {
 } from "../domain/index.js";
 
 import { GraphValidationError } from "./graph-validation-error.js";
-import { resolveLocalModule } from "./module-resolver.js";
+import { createLocalModuleResolver } from "./module-resolver.js";
 
 /** Builds the serializable import layer of Arcovia's architecture graph. */
 export class ArchitectureGraphBuilder {
   /** Builds and validates a graph from a parsed project model. */
-  public build(model: ProjectModel): ArchitectureGraph {
+  public build(model: ProjectModel, projectRoot?: string): ArchitectureGraph {
     const moduleByFileId = new Map(model.modules.map((module) => [module.fileId, module]));
     const nodes = new Map(model.modules.map((module) => [module.id, createModuleNode(module)]));
     const edges = buildEdges(
       [...model.imports, ...reExportDependencies(model.exports)],
       moduleByFileId,
-      model.modules,
+      createLocalModuleResolver(model.modules, projectRoot),
       nodes,
     );
     const immutableNodes = [...nodes.values()].sort(sortById);
@@ -68,14 +68,18 @@ interface ResolvedTarget {
 function buildEdges(
   imports: readonly ImportStatement[],
   moduleByFileId: ReadonlyMap<string, Module>,
-  modules: readonly Module[],
+  resolveModule: ReturnType<typeof createLocalModuleResolver>,
   nodes: Map<string, GraphNode>,
 ): Map<string, GraphEdge> {
   const edges = new Map<string, GraphEdge>();
   for (const statement of imports) {
     const source = moduleByFileId.get(statement.fileId);
     if (source === undefined) continue;
-    const target = resolveTarget(statement, source, modules);
+    const target = resolveTarget(
+      statement,
+      source.path,
+      resolveModule(statement.source, source.path, statement.isDynamic),
+    );
     if (!nodes.has(target.id)) nodes.set(target.id, target.node);
     const edgeKey = `${source.id}:${target.id}`;
     const existing = edges.get(edgeKey);
@@ -112,10 +116,9 @@ function reExportDependencies(exports: readonly ExportStatement[]): readonly Imp
 
 function resolveTarget(
   statement: ImportStatement,
-  source: Module,
-  modules: readonly Module[],
+  sourcePath: string,
+  resolvedModule: Module | undefined,
 ): ResolvedTarget {
-  const resolvedModule = resolveLocalModule(statement.source, source.path, modules);
   if (resolvedModule !== undefined) {
     return {
       id: resolvedModule.id,
@@ -125,7 +128,7 @@ function resolveTarget(
     };
   }
   if (statement.type === "relative") {
-    const id = createId(`missing:${source.path}:${statement.source}`);
+    const id = createId(`missing:${sourcePath}:${statement.source}`);
     return {
       id,
       isBroken: true,

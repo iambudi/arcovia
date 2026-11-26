@@ -1,6 +1,9 @@
-import { resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
+import { createDefaultDependencies } from "../src/cli/default-dependencies.js";
 import type {
   AnalysisReport,
   AnalyzeProjectInput,
@@ -119,7 +122,7 @@ describe("Arcovia CLI", () => {
       "success:Analysis completed in 0 ms",
     ]);
     expect(output.join("")).toContain("🦉 Arcovia v0.1.0");
-    expect(output.join("")).toContain("Report         /workspace/reports/report.html");
+    expect(output.join("")).toContain(`Report         ${join("reports", "report.html")}`);
     expect(output.join("")).toContain("Click the HTML report to open it in your browser.");
   });
 
@@ -140,11 +143,68 @@ describe("Arcovia CLI", () => {
         generateHtml: true,
         generateJson: true,
         generateMarkdown: false,
-        outputPath: "/workspace/.arcovia-report",
         projectPath: "/workspace",
         verbose: false,
       },
     ]);
+  });
+
+  it("loads root policies and writes the default report at the root when invoked from a subdirectory", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-root-"));
+    try {
+      const source = join(directory, "src");
+      await mkdir(source);
+      await writeFile(join(directory, "package.json"), JSON.stringify({ name: "root-fixture" }));
+      await writeFile(
+        join(directory, ".arcovia.json"),
+        JSON.stringify({
+          policies: [
+            {
+              id: "ui-boundary",
+              description: "UI must not import the server",
+              from: ["src/ui.ts"],
+              disallow: ["src/server.ts"],
+              severity: "error",
+            },
+          ],
+        }),
+      );
+      await writeFile(
+        join(source, "ui.ts"),
+        'import { data } from "./server.js";\nconsole.log(data);',
+      );
+      await writeFile(join(source, "server.ts"), 'export const data = "server";');
+
+      const runtime = createDefaultDependencies();
+      const { dependencies, output } = createDependencies({
+        commandRunner: runtime.commandRunner,
+        currentDirectory: () => source,
+        fileSystem: runtime.fileSystem,
+      });
+      expect(await run(["node", "arcovia", "analyze"], dependencies)).toBe(0);
+
+      const reportPath = join(directory, ".arcovia-report", "report.html");
+      expect(output.join("")).toContain(`Report         ${reportPath}`);
+      expect(await readFile(reportPath, "utf8")).toContain("<!doctype html>");
+      const artifact: unknown = JSON.parse(
+        await readFile(join(directory, ".arcovia-report", "analysis.json"), "utf8"),
+      );
+      expect(artifact).toMatchObject({
+        analysis: {
+          policies: [
+            expect.objectContaining({ id: "ui-boundary", status: "failed", violationCount: 1 }),
+          ],
+        },
+        findings: expect.arrayContaining([
+          expect.objectContaining({
+            ruleId: "architecture-policy",
+            location: expect.objectContaining({ file: "src/ui.ts", line: 1 }),
+          }),
+        ]),
+      });
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
   });
 
   it("opens the generated HTML report when --open is requested", async () => {

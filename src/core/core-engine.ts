@@ -21,7 +21,8 @@ import { AnalysisAbortedError, PipelineError } from "./engine-errors.js";
 /** Dependency ports owned by the existing analysis stages. */
 export interface CoreEngineDependencies {
   readonly analysisBuilder: Pick<AnalysisBuilder, "build">;
-  readonly graphBuilder: { build(model: ProjectModel): ArchitectureGraph };
+  readonly graphBuilder: { build(model: ProjectModel, projectRoot: string): ArchitectureGraph };
+  readonly loadPolicyConfiguration?: (projectRoot: string) => Promise<PolicyConfiguration>;
   readonly ruleConfiguration: RuleConfiguration;
   readonly ruleEngine: {
     execute(context: {
@@ -85,6 +86,9 @@ export class CoreEngine {
     const project = await this.stage("scan", "Scanning project", options, logger, timings, () =>
       this.dependencies.scanner.scan({ projectPath: options.projectPath }),
     );
+    const policyConfiguration =
+      options.policyConfiguration ??
+      (await this.dependencies.loadPolicyConfiguration?.(project.root));
     const model = await this.stage("parse", "Parsing project", options, logger, timings, () =>
       this.dependencies.parser.parse({ project }),
     );
@@ -94,7 +98,7 @@ export class CoreEngine {
       options,
       logger,
       timings,
-      () => this.dependencies.graphBuilder.build(model),
+      () => this.dependencies.graphBuilder.build(model, project.root),
     );
     const builtInFindings = await this.stage(
       "rules",
@@ -112,10 +116,10 @@ export class CoreEngine {
         }),
     );
     const policyResult =
-      this.dependencies.policyEngine === undefined || options.policyConfiguration === undefined
+      this.dependencies.policyEngine === undefined || policyConfiguration === undefined
         ? { evaluations: [] as readonly PolicyEvaluation[], findings: [] as readonly Finding[] }
         : this.dependencies.policyEngine.evaluate({
-            configuration: options.policyConfiguration,
+            configuration: policyConfiguration,
             model,
             project,
           });
@@ -130,9 +134,9 @@ export class CoreEngine {
       () =>
         this.dependencies.scoreEngine.calculate(
           { findings, graph, metrics, model, project },
-          options.policyConfiguration === undefined
+          policyConfiguration === undefined
             ? undefined
-            : { policySeverityPenalties: options.policyConfiguration.scorePenalties },
+            : { policySeverityPenalties: policyConfiguration.scorePenalties },
         ),
     );
     timings.total = performance.now() - startedAt;
@@ -148,12 +152,12 @@ export class CoreEngine {
           graph,
           model,
           project,
-          ...(options.policyConfiguration === undefined
+          ...(policyConfiguration === undefined
             ? {}
             : {
                 policyConfiguration: {
-                  presets: options.policyConfiguration.presets,
-                  source: options.policyConfiguration.source,
+                  presets: policyConfiguration.presets,
+                  source: policyConfiguration.source,
                 },
               }),
           policyEvaluations: policyResult.evaluations,

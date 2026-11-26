@@ -7,7 +7,7 @@ import type {
   Project,
   ProjectModel,
 } from "../domain/index.js";
-import { resolveLocalModule } from "../graph/module-resolver.js";
+import { createLocalModuleResolver } from "../graph/module-resolver.js";
 
 import type { ArchitecturePolicy, PolicyConfiguration } from "./policy.js";
 
@@ -23,13 +23,14 @@ export class PolicyEngine {
       ...reExports(input.model),
     ];
     const moduleByFileId = new Map(input.model.modules.map((module) => [module.fileId, module]));
+    const resolveModule = createLocalModuleResolver(input.model.modules, input.project.root);
     const files = new Map(input.project.files.map((file) => [file.id, file.relativePath]));
     const findings: Finding[] = [];
     const evaluations = input.configuration.policies.map((policy) => {
       const policyFindings = imports.flatMap((statement) => {
         const source = moduleByFileId.get(statement.fileId);
         if (source === undefined || !matchesAny(source.path, policy.from)) return [];
-        const target = resolveLocalModule(statement.source, source.path, input.model.modules);
+        const target = resolveModule(statement.source, source.path);
         if (target === undefined || !isViolation(target.path, policy)) return [];
         const file = files.get(statement.fileId) ?? source.path;
         return [createFinding(policy, file, source.path, target.path, statement)];

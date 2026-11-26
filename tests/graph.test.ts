@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -145,6 +149,77 @@ describe("ArchitectureGraphBuilder", () => {
       expect.objectContaining({ source: "barrel", target: "constant" }),
     );
     expect(graph.orphans).not.toContain("constant");
+  });
+
+  it("resolves JavaScript import and re-export specifiers to their TypeScript sources", () => {
+    const model = createModel(
+      [
+        createModule("app", "app-file", "src/app.ts"),
+        createModule("js", "js-file", "src/js.tsx"),
+        createModule("esm", "esm-file", "src/esm.mts"),
+        createModule("cjs", "cjs-file", "src/cjs.cts"),
+      ],
+      [createImport("app-file", "./js.js"), createImport("app-file", "./esm.mjs")],
+      [createReExport("app-file", "./cjs.cjs")],
+    );
+
+    const graph = new ArchitectureGraphBuilder().build(model);
+    expect(graph.edges.map((edge) => edge.target).sort()).toEqual(["cjs", "esm", "js"]);
+    expect(graph.edges.every((edge) => !edge.isBroken && !edge.isExternal)).toBe(true);
+  });
+
+  it("retains the fallback for extensionless .mts files and directory entry points", () => {
+    const model = createModel(
+      [
+        createModule("app", "app-file", "src/app.ts"),
+        createModule("service", "service-file", "src/service.mts"),
+        createModule("utils", "utils-file", "src/utils/index.mts"),
+      ],
+      [createImport("app-file", "./service"), createImport("app-file", "./utils")],
+    );
+
+    const graph = new ArchitectureGraphBuilder().build(model);
+    expect(graph.edges.map((edge) => edge.target).sort()).toEqual(["service", "utils"]);
+    expect(graph.edges.every((edge) => !edge.isBroken && !edge.isExternal)).toBe(true);
+  });
+
+  it("resolves path aliases from the project's inherited TypeScript configuration", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-graph-"));
+    try {
+      await writeFile(
+        join(directory, "tsconfig.json"),
+        JSON.stringify({ extends: "./tsconfig.base.json" }),
+      );
+      await writeFile(
+        join(directory, "tsconfig.base.json"),
+        JSON.stringify({
+          compilerOptions: {
+            module: "NodeNext",
+            paths: { "~internal/*": ["./src/*"] },
+          },
+        }),
+      );
+      await writeFile(join(directory, "package.json"), JSON.stringify({ type: "module" }));
+      const model = createModel(
+        [
+          createModule("app", "app-file", "src/app.ts"),
+          createModule("service", "service-file", "src/service.ts"),
+        ],
+        [createImport("app-file", "~internal/service.js")],
+      );
+
+      const graph = new ArchitectureGraphBuilder().build(model, directory);
+      expect(graph.edges).toEqual([
+        expect.objectContaining({
+          source: "app",
+          target: "service",
+          isBroken: false,
+          isExternal: false,
+        }),
+      ]);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
   });
 
   it("resolves the conventional Next.js @/ alias to source modules", () => {

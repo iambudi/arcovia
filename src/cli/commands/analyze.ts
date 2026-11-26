@@ -43,19 +43,18 @@ export function register(program: Command, dependencies: CliDependencies): void 
     .action(async (projectPath: string | undefined, options: AnalyzeOptions) => {
       const progress = new Progress(dependencies.createSpinner());
       const cliConfiguration = createCliConfiguration(dependencies.configuration, options);
-      const resolvedProjectPath = resolve(dependencies.currentDirectory(), projectPath ?? ".");
+      const currentDirectory = dependencies.currentDirectory();
+      const resolvedProjectPath = resolve(currentDirectory, projectPath ?? ".");
       const generateDefaultReports = !options.html && !options.json && !options.markdown;
       const generateHtml = options.html || options.open || generateDefaultReports;
-      const outputPath =
-        options.output === undefined
-          ? join(resolvedProjectPath, ".arcovia-report")
-          : resolve(dependencies.currentDirectory(), options.output);
+      const explicitOutputPath =
+        options.output === undefined ? undefined : resolve(currentDirectory, options.output);
       const benchmark =
         options.benchmark === undefined
           ? undefined
           : options.benchmark === true
             ? ARCOVIA_GLOBAL_BENCHMARK
-            : await loadBenchmark(resolve(dependencies.currentDirectory(), options.benchmark));
+            : await loadBenchmark(resolve(currentDirectory, options.benchmark));
 
       progress.start("Validating project");
       await validateProjectPath(resolvedProjectPath, dependencies);
@@ -68,7 +67,7 @@ export function register(program: Command, dependencies: CliDependencies): void 
           generateHtml,
           generateJson: options.json ?? generateDefaultReports,
           generateMarkdown: options.markdown ?? false,
-          outputPath,
+          ...(explicitOutputPath === undefined ? {} : { outputPath: explicitOutputPath }),
           projectPath: resolvedProjectPath,
           verbose: cliConfiguration.verbose,
         });
@@ -76,6 +75,7 @@ export function register(program: Command, dependencies: CliDependencies): void 
           `Scanned ${report.project.metadata.sourceFiles} files (${report.model.modules.length} modules)`,
         );
         progress.succeed(`Analysis completed in ${formatDuration(report.metadata.duration)}`);
+        const outputPath = explicitOutputPath ?? join(report.project.root, ".arcovia-report");
         const reportUrl = generateHtml
           ? pathToFileURL(join(outputPath, "report.html")).href
           : undefined;
@@ -83,11 +83,7 @@ export function register(program: Command, dependencies: CliDependencies): void 
           cliVersion: dependencies.version,
           ...(generateHtml
             ? {
-                htmlReportPath: reportPathForDisplay(
-                  resolvedProjectPath,
-                  outputPath,
-                  "report.html",
-                ),
+                htmlReportPath: reportPathForDisplay(currentDirectory, outputPath, "report.html"),
               }
             : {}),
           openReport: options.open ?? false,
@@ -115,8 +111,12 @@ function formatDuration(duration: number): string {
   return duration >= 1000 ? `${(duration / 1000).toFixed(1)} s` : `${Math.round(duration)} ms`;
 }
 
-function reportPathForDisplay(projectPath: string, outputPath: string, filename: string): string {
-  const path = relative(projectPath, join(outputPath, filename));
+function reportPathForDisplay(
+  currentDirectory: string,
+  outputPath: string,
+  filename: string,
+): string {
+  const path = relative(currentDirectory, join(outputPath, filename));
   return path.length === 0 || path.startsWith("..") || isAbsolute(path)
     ? join(outputPath, filename)
     : path;
