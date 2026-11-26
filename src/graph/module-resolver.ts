@@ -9,6 +9,11 @@ interface ResolutionContext {
   readonly packageRoot: string;
 }
 
+export interface DependencyResolution {
+  readonly isLocal: boolean;
+  readonly module?: Module;
+}
+
 /** Resolves Arcovia's supported project-local import spellings to a parsed module. */
 export function resolveLocalModule(
   source: string,
@@ -22,6 +27,15 @@ export function createLocalModuleResolver(
   modules: readonly Module[],
   projectRoot?: string,
 ): (source: string, sourcePath: string, isDynamic?: boolean) => Module | undefined {
+  const resolveDependency = createDependencyResolver(modules, projectRoot);
+  return (source, sourcePath, isDynamic) => resolveDependency(source, sourcePath, isDynamic).module;
+}
+
+/** Resolves a dependency and identifies when an unresolved specifier belongs to the project. */
+export function createDependencyResolver(
+  modules: readonly Module[],
+  projectRoot?: string,
+): (source: string, sourcePath: string, isDynamic?: boolean) => DependencyResolution {
   const root = resolve(projectRoot ?? ".");
   const canonical = (path: string) =>
     ts.sys.useCaseSensitiveFileNames ? path : path.toLowerCase();
@@ -89,23 +103,26 @@ export function createLocalModuleResolver(
       mode,
     ).resolvedModule;
     if (resolved !== undefined) {
-      return resolved.isExternalLibraryImport
-        ? undefined
-        : moduleByPath.get(key(resolved.resolvedFileName));
+      if (resolved.isExternalLibraryImport) return { isLocal: false };
+      const module = moduleByPath.get(key(resolved.resolvedFileName));
+      return module === undefined ? { isLocal: true } : { isLocal: true, module };
     }
     if (source.startsWith(".") && extname(source) === "") {
       // TypeScript does not try .mts for extensionless imports. Arcovia has
       // historically recognized those project-local dependencies.
       const target = resolve(dirname(containingFile), source);
-      return (
-        moduleByPath.get(key(`${target}.mts`)) ?? moduleByPath.get(key(join(target, "index.mts")))
-      );
+      const module =
+        moduleByPath.get(key(`${target}.mts`)) ?? moduleByPath.get(key(join(target, "index.mts")));
+      return module === undefined ? { isLocal: true } : { isLocal: true, module };
     }
-    if (!source.startsWith("@/") || hasPathMapping(source, options.paths)) return undefined;
+    const conventional = source.startsWith("@/");
+    const isLocal =
+      source.startsWith(".") || conventional || hasPathMapping(source, options.paths, false);
+    if (!conventional || hasPathMapping(source, options.paths)) return { isLocal };
 
     // The conventional alias is local to the importing package.
     const aliasPath = source.slice(2);
-    if (aliasPath.split(/[\\/]/u).includes("..")) return undefined;
+    if (aliasPath.split(/[\\/]/u).includes("..")) return { isLocal };
     const fromParts = relative(root, dirname(containingFile)).split(sep);
     const sourceDirectory = projectRoot === undefined ? fromParts.indexOf("src") : -1;
     const aliasRoot =
@@ -114,7 +131,8 @@ export function createLocalModuleResolver(
     const matches = modules.filter(
       (module) => key(module.path.replace(/\.(?:[cm]?[jt]sx?)$/u, "")) === alias,
     );
-    return matches.length === 1 ? matches[0] : undefined;
+    const module = matches.length === 1 ? matches[0] : undefined;
+    return module === undefined ? { isLocal } : { isLocal, module };
   };
 }
 
@@ -134,8 +152,13 @@ function loadResolutionOptions(directory: string): ts.CompilerOptions | undefine
   )?.options;
 }
 
-function hasPathMapping(source: string, paths: ts.CompilerOptions["paths"]): boolean {
+function hasPathMapping(
+  source: string,
+  paths: ts.CompilerOptions["paths"],
+  includeCatchAll = true,
+): boolean {
   return Object.keys(paths ?? {}).some((pattern) => {
+    if (!includeCatchAll && pattern === "*") return false;
     const wildcard = pattern.indexOf("*");
     return wildcard < 0
       ? pattern === source

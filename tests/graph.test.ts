@@ -114,6 +114,88 @@ describe("ArchitectureGraphBuilder", () => {
     expect(graph.statistics.orphans).toBe(1);
   });
 
+  it("handles deep dependency chains and closes them into one cycle without recursion", () => {
+    const length = 15_000;
+    const modules = Array.from({ length }, (_, index) =>
+      createModule(`module-${index}`, `file-${index}`, `src/m${index}.ts`),
+    );
+    const imports = modules
+      .slice(0, -1)
+      .map(({ fileId }, index) => createImport(fileId, `./m${index + 1}`));
+    const builder = new ArchitectureGraphBuilder();
+    const chain = builder.build(createModel(modules, imports));
+    expect(chain.statistics.maxDepth).toBe(length - 1);
+    expect(chain.cycles).toEqual([]);
+
+    const ring = builder.build(
+      createModel(modules, [...imports, createImport(`file-${length - 1}`, "./m0")]),
+    );
+    expect(ring.cycles.map(({ length }) => length)).toEqual([length]);
+    expect(ring.statistics.maxDepth).toBe(0);
+  });
+
+  it("computes depth between strongly connected groups regardless of node ID order", () => {
+    const imports = [
+      createImport("file-a", "./b"),
+      createImport("file-a", "./c"),
+      createImport("file-b", "./a"),
+      createImport("file-c", "./d"),
+      createImport("file-d", "./c"),
+      createImport("file-d", "./e"),
+    ];
+    const builder = new ArchitectureGraphBuilder();
+    for (const ids of [
+      ["0", "1", "2", "3", "4"],
+      ["4", "3", "2", "1", "0"],
+    ]) {
+      const modules = ["a", "b", "c", "d", "e"].map((name, index) =>
+        createModule(ids[index] ?? name, `file-${name}`, `src/${name}.ts`),
+      );
+      const graph = builder.build(createModel(modules, imports));
+      expect(graph.cycles).toHaveLength(2);
+      expect(graph.statistics.maxDepth).toBe(2);
+    }
+  });
+
+  it("marks unresolved dynamic local paths as broken and retains external dynamic imports", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-dynamic-graph-"));
+    try {
+      await writeFile(
+        join(directory, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: { paths: { "~local/*": ["./src/*"], "*": ["./vendor/*"] } },
+        }),
+      );
+      const graph = new ArchitectureGraphBuilder().build(
+        createModel(
+          [createModule("app", "file-app", "src/app.ts")],
+          [
+            createImport("file-app", "./missing", true),
+            createImport("file-app", "@/missing", true),
+            createImport("file-app", "~local/missing", true),
+            createImport("file-app", "react", true),
+          ],
+        ),
+        directory,
+      );
+
+      const missing = graph.nodes.filter(({ type }) => type === "missing");
+      expect(missing.map(({ path }) => path).sort()).toEqual([
+        "./missing",
+        "@/missing",
+        "~local/missing",
+      ]);
+      expect(
+        graph.edges.filter((edge) => edge.isBroken && edge.isDynamic && !edge.isExternal),
+      ).toHaveLength(3);
+      expect(
+        graph.edges.filter((edge) => edge.isDynamic && edge.isExternal && !edge.isBroken),
+      ).toHaveLength(1);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
   it("keeps bare package imports external when their names match local modules", () => {
     const graph = new ArchitectureGraphBuilder().build(
       createModel(

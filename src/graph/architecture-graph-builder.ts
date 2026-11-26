@@ -15,7 +15,7 @@ import {
 } from "../domain/index.js";
 
 import { GraphValidationError } from "./graph-validation-error.js";
-import { createLocalModuleResolver } from "./module-resolver.js";
+import { createDependencyResolver, type DependencyResolution } from "./module-resolver.js";
 
 /** Builds the serializable import layer of Arcovia's architecture graph. */
 export class ArchitectureGraphBuilder {
@@ -26,14 +26,14 @@ export class ArchitectureGraphBuilder {
     const edges = buildEdges(
       [...model.imports, ...reExportDependencies(model)],
       moduleByFileId,
-      createLocalModuleResolver(model.modules, projectRoot),
+      createDependencyResolver(model.modules, projectRoot),
       nodes,
     );
     const immutableNodes = [...nodes.values()].sort(sortById);
     const immutableEdges = [...edges.values()].sort(sortById);
     validateGraph(immutableNodes, immutableEdges);
     const adjacency = createAdjacency(immutableNodes, immutableEdges);
-    const cycles = findCycles(adjacency);
+    const { cycles, finished } = traceDependencies(adjacency);
     const orphans = immutableNodes
       .filter(
         (node) =>
@@ -47,7 +47,14 @@ export class ArchitectureGraphBuilder {
       edges: immutableEdges,
       nodes: immutableNodes,
       orphans,
-      statistics: createStatistics(immutableNodes, immutableEdges, cycles, orphans, adjacency),
+      statistics: createStatistics(
+        immutableNodes,
+        immutableEdges,
+        cycles,
+        orphans,
+        adjacency,
+        finished,
+      ),
     };
   }
 }
@@ -67,7 +74,7 @@ interface ResolvedTarget {
 function buildEdges(
   imports: readonly ImportStatement[],
   moduleByFileId: ReadonlyMap<string, Module>,
-  resolveModule: ReturnType<typeof createLocalModuleResolver>,
+  resolveModule: ReturnType<typeof createDependencyResolver>,
   nodes: Map<string, GraphNode>,
 ): Map<string, GraphEdge> {
   const edges = new Map<string, GraphEdge>();
@@ -116,8 +123,9 @@ function reExportDependencies(model: ProjectModel): readonly ImportStatement[] {
 function resolveTarget(
   statement: ImportStatement,
   sourcePath: string,
-  resolvedModule: Module | undefined,
+  resolution: DependencyResolution,
 ): ResolvedTarget {
+  const resolvedModule = resolution.module;
   if (resolvedModule !== undefined) {
     return {
       id: resolvedModule.id,
@@ -126,7 +134,7 @@ function resolveTarget(
       node: createModuleNode(resolvedModule),
     };
   }
-  if (statement.type === "relative") {
+  if (statement.type === "relative" || (statement.isDynamic && resolution.isLocal)) {
     const id = createId(`missing:${sourcePath}:${statement.source}`);
     return {
       id,
@@ -180,36 +188,53 @@ function createAdjacency(nodes: readonly GraphNode[], edges: readonly GraphEdge[
   return { children, parents };
 }
 
-function findCycles(adjacency: Adjacency): readonly GraphCycle[] {
-  const complete = new Set<string>();
-  const stack: string[] = [];
+function traceDependencies(adjacency: Adjacency): {
+  readonly cycles: readonly GraphCycle[];
+  readonly finished: readonly string[];
+} {
+  const visited = new Set<string>();
+  const active = new Map<string, number>();
+  const finished: string[] = [];
   const cycles = new Map<string, GraphCycle>();
-  const visit = (node: string): void => {
-    const index = stack.indexOf(node);
-    if (index >= 0) {
-      const nodes = canonicalizeCycle(stack.slice(index));
-      const id = createId(`cycle:${nodes.join(":")}`);
-      cycles.set(id, { id, length: nodes.length, nodes });
-      return;
-    }
-    if (complete.has(node)) return;
-    stack.push(node);
-    for (const child of adjacency.children.get(node) ?? []) {
-      // A file importing itself is an invalid edge, but it is not a multi-module
-      // circular dependency. Keep the edge visible in the graph without
-      // escalating it through the circular-import rule.
-      if (child !== node) visit(child);
-    }
-    stack.pop();
-    complete.add(node);
+  const stack: { node: string; children: Iterator<string, undefined> }[] = [];
+  const enter = (node: string): void => {
+    visited.add(node);
+    active.set(node, stack.length);
+    stack.push({ node, children: (adjacency.children.get(node) ?? new Set<string>()).values() });
   };
-  for (const node of adjacency.children.keys()) visit(node);
-  return [...cycles.values()].sort(sortById);
+  for (const root of adjacency.children.keys()) {
+    if (visited.has(root)) continue;
+    enter(root);
+    for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
+      const next = frame.children.next();
+      if (next.done) {
+        finished.push(frame.node);
+        active.delete(frame.node);
+        stack.pop();
+        continue;
+      }
+      const child = next.value;
+      // A self import stays visible as an edge without becoming a multi-module cycle.
+      if (child === frame.node) continue;
+      const index = active.get(child);
+      if (index !== undefined) {
+        const nodes = canonicalizeCycle(stack.slice(index).map(({ node }) => node));
+        const id = createId(`cycle:${nodes.join(":")}`);
+        cycles.set(id, { id, length: nodes.length, nodes });
+      } else if (!visited.has(child)) {
+        enter(child);
+      }
+    }
+  }
+  return { cycles: [...cycles.values()].sort(sortById), finished };
 }
 
 function canonicalizeCycle(nodes: readonly string[]): readonly string[] {
-  const rotations = nodes.map((_, index) => [...nodes.slice(index), ...nodes.slice(0, index)]);
-  return rotations.sort((left, right) => left.join("").localeCompare(right.join("")))[0] ?? [];
+  let first = 0;
+  for (const [index, node] of nodes.entries()) {
+    if (node.localeCompare(nodes[first] ?? "") < 0) first = index;
+  }
+  return [...nodes.slice(first), ...nodes.slice(0, first)];
 }
 
 function createStatistics(
@@ -218,6 +243,7 @@ function createStatistics(
   cycles: readonly GraphCycle[],
   orphans: readonly string[],
   adjacency: Adjacency,
+  finished: readonly string[],
 ): GraphStatistics {
   const nodeCount = nodes.length;
   return {
@@ -226,7 +252,7 @@ function createStatistics(
     connectedComponents: countConnectedComponents(adjacency),
     cycles: cycles.length,
     edges: edges.length,
-    maxDepth: calculateMaxDepth(adjacency),
+    maxDepth: calculateMaxDepth(adjacency, finished),
     nodes: nodeCount,
     orphans: orphans.length,
   };
@@ -258,22 +284,44 @@ function countConnectedComponents(adjacency: Adjacency): number {
   return components;
 }
 
-function calculateMaxDepth(adjacency: Adjacency): number {
-  const cache = new Map<string, number>();
-  const active = new Set<string>();
-  const depth = (node: string): number => {
-    const known = cache.get(node);
-    if (known !== undefined) return known;
-    if (active.has(node)) return 0;
-    active.add(node);
-    let maximum = 0;
-    for (const child of adjacency.children.get(node) ?? [])
-      maximum = Math.max(maximum, 1 + depth(child));
-    active.delete(node);
-    cache.set(node, maximum);
-    return maximum;
-  };
-  return Math.max(0, ...[...adjacency.children.keys()].map(depth));
+function calculateMaxDepth(adjacency: Adjacency, finished: readonly string[]): number {
+  const componentByNode = new Map<string, number>();
+  const components: string[][] = [];
+  // A reverse walk in decreasing finish order groups mutually reachable nodes
+  // and orders those groups from importers to their dependencies.
+  for (const root of [...finished].reverse()) {
+    if (componentByNode.has(root)) continue;
+    const component = components.length;
+    const members = [root];
+    componentByNode.set(root, component);
+    for (const node of members) {
+      for (const parent of adjacency.parents.get(node) ?? []) {
+        if (!componentByNode.has(parent)) {
+          componentByNode.set(parent, component);
+          members.push(parent);
+        }
+      }
+    }
+    components.push(members);
+  }
+
+  // Count edges between groups. Within a cycle there is no finite chain length.
+  const depths = new Map<number, number>();
+  let maximum = 0;
+  for (const [component, members] of [...components.entries()].reverse()) {
+    let depth = 0;
+    for (const node of members) {
+      for (const child of adjacency.children.get(node) ?? []) {
+        const target = componentByNode.get(child);
+        if (target !== undefined && target !== component) {
+          depth = Math.max(depth, 1 + (depths.get(target) ?? 0));
+        }
+      }
+    }
+    depths.set(component, depth);
+    maximum = Math.max(maximum, depth);
+  }
+  return maximum;
 }
 
 function validateGraph(nodes: readonly GraphNode[], edges: readonly GraphEdge[]): void {

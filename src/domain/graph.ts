@@ -57,6 +57,7 @@ export interface GraphStatistics {
   readonly connectedComponents: number;
   readonly cycles: number;
   readonly edges: number;
+  /** Longest dependency path in edges, with each strongly connected group treated as one node. */
   readonly maxDepth: number;
   readonly nodes: number;
   readonly orphans: number;
