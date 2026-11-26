@@ -19,6 +19,16 @@ import {
 } from "../domain/index.js";
 
 import type { ParserInput } from "./parser-input.js";
+import {
+  hasReactType,
+  hookName,
+  isFunctionExpression,
+  isReactClass,
+  isRouterRoute,
+  reactName,
+  returnsReactOutput,
+  unwrapExpression,
+} from "./react-syntax.js";
 
 /** Builds a semantic project model from source files without executing user code. */
 export class ProjectParser {
@@ -31,6 +41,7 @@ export class ProjectParser {
       rootNames: files.map((file) => file.absolutePath),
     });
     const model = createEmptyModel();
+    const checker = program.getTypeChecker();
 
     for (const sourceFile of program.getSourceFiles()) {
       const projectFile = fileByAbsolutePath.get(resolve(sourceFile.fileName));
@@ -38,7 +49,12 @@ export class ProjectParser {
         continue;
       }
 
-      const fileModel = this.parseSourceFile(sourceFile, projectFile, input.project.framework);
+      const fileModel = this.parseSourceFile(
+        sourceFile,
+        projectFile,
+        input.project.framework,
+        checker,
+      );
       appendFileModel(model, fileModel);
       model.parseErrors.push(...collectParseErrors(program, sourceFile, projectFile.id));
     }
@@ -67,6 +83,7 @@ export class ProjectParser {
     sourceFile: ts.SourceFile,
     projectFile: ProjectFile,
     framework: FrameworkType,
+    checker: ts.TypeChecker,
   ): MutableFileModel {
     const model = createEmptyFileModel(projectFile.id);
     const exportNames = collectExports(sourceFile, projectFile.id, model.exports);
@@ -99,19 +116,31 @@ export class ProjectParser {
         collectFunctionSymbol(node, sourceFile, projectFile.id, model.symbols);
         const component = isNextRouteHandlerModule
           ? undefined
-          : createFunctionComponent(node, sourceFile, projectFile.id, exportNames);
+          : createFunctionComponent(node, sourceFile, projectFile.id, exportNames, checker);
         if (component !== undefined) model.components.push(component);
       } else if (ts.isClassDeclaration(node)) {
         collectClassSymbol(node, sourceFile, projectFile.id, model.symbols);
         const component = isNextRouteHandlerModule
           ? undefined
-          : createClassComponent(node, sourceFile, projectFile.id, exportNames);
+          : createClassComponent(node, sourceFile, projectFile.id, exportNames, checker);
         if (component !== undefined) model.components.push(component);
       } else if (ts.isVariableDeclaration(node)) {
         collectVariableSymbol(node, sourceFile, projectFile.id, model.symbols);
         const component = isNextRouteHandlerModule
           ? undefined
-          : createVariableComponent(node, sourceFile, projectFile.id, exportNames);
+          : createVariableComponent(node, sourceFile, projectFile.id, exportNames, checker);
+        if (component !== undefined) model.components.push(component);
+      } else if (ts.isExportAssignment(node) && !node.isExportEquals && !isNextRouteHandlerModule) {
+        const expression = unwrapExpression(node.expression);
+        const component = createExpressionComponent(
+          "default",
+          expression,
+          node,
+          sourceFile,
+          projectFile.id,
+          exportNames,
+          checker,
+        );
         if (component !== undefined) model.components.push(component);
       } else if (ts.isInterfaceDeclaration(node)) {
         model.symbols.push(
@@ -122,15 +151,16 @@ export class ProjectParser {
       } else if (ts.isTypeAliasDeclaration(node)) {
         model.symbols.push(createSymbol(node.name.text, "type", node, sourceFile, projectFile.id));
       } else if (ts.isCallExpression(node)) {
-        const expressionName = getExpressionName(node.expression);
-        if (expressionName?.startsWith("use")) {
-          model.hooks.push(createHook(node, expressionName, sourceFile, projectFile.id));
+        const hook = hookName(node.expression, checker);
+        if (hook !== undefined) {
+          model.hooks.push(createHook(node, hook, sourceFile, projectFile.id));
         }
-        if (expressionName === "createContext" || expressionName === "useContext") {
-          model.contexts.push(createContext(node, expressionName, sourceFile, projectFile.id));
+        const context = reactName(node.expression, checker);
+        if (context === "createContext" || context === "useContext") {
+          model.contexts.push(createContext(node, context, sourceFile, projectFile.id));
         }
       } else if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
-        const route = createReactRouterRoute(node, sourceFile, projectFile.id);
+        const route = createReactRouterRoute(node, sourceFile, projectFile.id, checker);
         if (route !== undefined) model.routes.push(route);
       }
 
@@ -192,49 +222,12 @@ function collectExports(
   fileId: string,
   exports: ExportStatement[],
 ): ReadonlySet<string> {
+  const defaultBindings: string[] = [];
   for (const statement of sourceFile.statements) {
-    const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
-    const isExported =
-      hasModifier(statement, ts.SyntaxKind.ExportKeyword) || ts.isExportDeclaration(statement);
-    if (!isExported) continue;
-
-    if (ts.isExportDeclaration(statement)) {
-      const source = statement.moduleSpecifier?.getText(sourceFile).slice(1, -1);
-      if (statement.exportClause === undefined) {
-        exports.push(
-          createExportStatement("*", false, false, statement, sourceFile, fileId, source),
-        );
-      } else if (ts.isNamespaceExport(statement.exportClause)) {
-        exports.push(
-          createExportStatement(
-            `* as ${statement.exportClause.name.text}`,
-            false,
-            false,
-            statement,
-            sourceFile,
-            fileId,
-            source,
-          ),
-        );
-      } else if (ts.isNamedExports(statement.exportClause)) {
-        for (const element of statement.exportClause.elements) {
-          exports.push(
-            createExportStatement(
-              element.name.text,
-              false,
-              false,
-              element,
-              sourceFile,
-              fileId,
-              source,
-            ),
-          );
-        }
-      }
-      continue;
-    }
-
     if (ts.isExportAssignment(statement)) {
+      if (statement.isExportEquals) continue;
+      const expression = unwrapExpression(statement.expression);
+      if (ts.isIdentifier(expression)) defaultBindings.push(expression.text);
       exports.push(
         createExportStatement(
           "default",
@@ -244,18 +237,90 @@ function collectExports(
           sourceFile,
           fileId,
           undefined,
-          ts.isArrowFunction(statement.expression) || ts.isFunctionExpression(statement.expression),
+          ts.isArrowFunction(expression) ||
+            ((ts.isFunctionExpression(expression) || ts.isClassExpression(expression)) &&
+              expression.name === undefined),
         ),
       );
       continue;
     }
+    const isDefault = hasModifier(statement, ts.SyntaxKind.DefaultKeyword);
+    const isExported =
+      hasModifier(statement, ts.SyntaxKind.ExportKeyword) || ts.isExportDeclaration(statement);
+    if (!isExported) continue;
 
-    for (const name of getStatementNames(statement)) {
+    if (ts.isExportDeclaration(statement)) {
+      const source =
+        statement.moduleSpecifier !== undefined && ts.isStringLiteral(statement.moduleSpecifier)
+          ? statement.moduleSpecifier.text
+          : undefined;
+      if (statement.exportClause === undefined) {
+        exports.push(
+          createExportStatement(
+            "*",
+            false,
+            statement.isTypeOnly,
+            statement,
+            sourceFile,
+            fileId,
+            source,
+          ),
+        );
+      } else if (ts.isNamespaceExport(statement.exportClause)) {
+        exports.push(
+          createExportStatement(
+            statement.exportClause.name.text,
+            false,
+            statement.isTypeOnly,
+            statement,
+            sourceFile,
+            fileId,
+            source,
+            false,
+            "*",
+          ),
+        );
+      } else if (ts.isNamedExports(statement.exportClause)) {
+        for (const element of statement.exportClause.elements) {
+          exports.push(
+            createExportStatement(
+              element.name.text,
+              element.name.text === "default",
+              statement.isTypeOnly || element.isTypeOnly,
+              element,
+              sourceFile,
+              fileId,
+              source,
+              false,
+              element.propertyName?.text ?? element.name.text,
+            ),
+          );
+        }
+      }
+      continue;
+    }
+
+    const names = getStatementNames(statement);
+    if (isDefault && names.length === 0) {
+      exports.push(
+        createExportStatement(
+          "default",
+          true,
+          false,
+          statement,
+          sourceFile,
+          fileId,
+          undefined,
+          true,
+        ),
+      );
+    }
+    for (const name of names) {
       exports.push(createExportStatement(name, isDefault, false, statement, sourceFile, fileId));
     }
   }
 
-  return new Set(exports.map((entry) => entry.name));
+  return new Set([...exports.map((entry) => entry.name), ...defaultBindings]);
 }
 
 function createImportStatement(
@@ -270,6 +335,7 @@ function createImportStatement(
   return {
     column: position.character + 1,
     fileId,
+    importedNames: getImportedNames(node.importClause),
     isDynamic: false,
     isTypeOnly: node.importClause?.isTypeOnly ?? false,
     line: position.line + 1,
@@ -285,7 +351,7 @@ function createDynamicImportStatement(
   fileId: string,
 ): ImportStatement | undefined {
   const argument = node.arguments[0];
-  if (argument === undefined || !ts.isStringLiteral(argument)) return undefined;
+  if (argument === undefined || !ts.isStringLiteralLike(argument)) return undefined;
   return {
     fileId,
     isDynamic: true,
@@ -302,10 +368,21 @@ function createFunctionComponent(
   sourceFile: ts.SourceFile,
   fileId: string,
   exportNames: ReadonlySet<string>,
+  checker: ts.TypeChecker,
 ): Component | undefined {
-  const name = node.name?.text;
-  if (name === undefined || !isComponentName(name)) return undefined;
-  return createComponent(name, "function", node, sourceFile, fileId, exportNames, node.parameters);
+  const isDefault = hasModifier(node, ts.SyntaxKind.DefaultKeyword);
+  const name = node.name?.text ?? "default";
+  if ((!isDefault && !isComponentName(name)) || !isReactFunction(node, checker)) return undefined;
+  return createComponent(
+    name,
+    "function",
+    node,
+    sourceFile,
+    fileId,
+    exportNames,
+    node.parameters,
+    checker,
+  );
 }
 
 function createClassComponent(
@@ -313,10 +390,12 @@ function createClassComponent(
   sourceFile: ts.SourceFile,
   fileId: string,
   exportNames: ReadonlySet<string>,
+  checker: ts.TypeChecker,
 ): Component | undefined {
-  const name = node.name?.text;
-  if (name === undefined || !isComponentName(name)) return undefined;
-  return createComponent(name, "class", node, sourceFile, fileId, exportNames, []);
+  const isDefault = hasModifier(node, ts.SyntaxKind.DefaultKeyword);
+  const name = node.name?.text ?? "default";
+  if ((!isDefault && !isComponentName(name)) || !isReactClass(node, checker)) return undefined;
+  return createComponent(name, "class", node, sourceFile, fileId, exportNames, [], checker);
 }
 
 function createVariableComponent(
@@ -324,6 +403,7 @@ function createVariableComponent(
   sourceFile: ts.SourceFile,
   fileId: string,
   exportNames: ReadonlySet<string>,
+  checker: ts.TypeChecker,
 ): Component | undefined {
   if (
     !ts.isIdentifier(node.name) ||
@@ -331,17 +411,77 @@ function createVariableComponent(
     node.initializer === undefined
   )
     return undefined;
-  if (!ts.isArrowFunction(node.initializer) && !isReactComponentWrapper(node.initializer))
-    return undefined;
-  const parameters = ts.isArrowFunction(node.initializer) ? node.initializer.parameters : [];
-  return createComponent(
+  return createExpressionComponent(
     node.name.text,
-    "arrow",
+    unwrapExpression(node.initializer),
     node,
     sourceFile,
     fileId,
     exportNames,
-    parameters,
+    checker,
+  );
+}
+
+function createExpressionComponent(
+  name: string,
+  expression: ts.Expression,
+  node: ts.Node,
+  sourceFile: ts.SourceFile,
+  fileId: string,
+  exportNames: ReadonlySet<string>,
+  checker: ts.TypeChecker,
+): Component | undefined {
+  if (
+    isFunctionExpression(expression) &&
+    (isReactFunction(expression, checker) ||
+      (ts.isVariableDeclaration(node) &&
+        hasReactType(node.type, checker, ["FC", "FunctionComponent"])))
+  ) {
+    const type = ts.isArrowFunction(expression) ? "arrow" : "function";
+    return createComponent(
+      name,
+      type,
+      node,
+      sourceFile,
+      fileId,
+      exportNames,
+      expression.parameters,
+      checker,
+    );
+  }
+  if (ts.isClassExpression(expression) && isReactClass(expression, checker)) {
+    return createComponent(name, "class", node, sourceFile, fileId, exportNames, [], checker);
+  }
+  if (
+    ts.isCallExpression(expression) &&
+    ["memo", "forwardRef", "lazy"].includes(reactName(expression.expression, checker) ?? "")
+  ) {
+    const argument = expression.arguments[0];
+    const unwrapped = argument === undefined ? undefined : unwrapExpression(argument);
+    const parameters =
+      unwrapped !== undefined && isFunctionExpression(unwrapped) ? unwrapped.parameters : [];
+    return createComponent(
+      name,
+      "arrow",
+      node,
+      sourceFile,
+      fileId,
+      exportNames,
+      parameters,
+      checker,
+    );
+  }
+  return undefined;
+}
+
+function isReactFunction(
+  node: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction,
+  checker: ts.TypeChecker,
+): boolean {
+  return (
+    node.body !== undefined &&
+    (hasReactType(node.type, checker, ["ReactElement", "ReactNode"]) ||
+      returnsReactOutput(node.body, checker))
   );
 }
 
@@ -353,11 +493,12 @@ function createComponent(
   fileId: string,
   exportNames: ReadonlySet<string>,
   parameters: readonly ts.ParameterDeclaration[],
+  checker: ts.TypeChecker,
 ): Component {
   return {
     exports: exportNames.has(name) ? [name] : [],
     fileId,
-    hooks: collectNestedHookNames(node),
+    hooks: collectNestedHookNames(node, checker),
     id: createId(`${fileId}:component:${name}:${node.pos}`),
     jsxDepth: calculateJsxDepth(node),
     lineCount: countLogicalLines(node.getText(sourceFile)),
@@ -405,8 +546,9 @@ function createReactRouterRoute(
   node: ts.JsxSelfClosingElement | ts.JsxOpeningElement,
   sourceFile: ts.SourceFile,
   fileId: string,
+  checker: ts.TypeChecker,
 ): Route | undefined {
-  if (node.tagName.getText(sourceFile) !== "Route") return undefined;
+  if (!isRouterRoute(node.tagName, checker)) return undefined;
   const pathAttribute = node.attributes.properties.find(
     (attribute): attribute is ts.JsxAttribute =>
       ts.isJsxAttribute(attribute) &&
@@ -414,15 +556,24 @@ function createReactRouterRoute(
       attribute.name.text === "path",
   );
   const initializer = pathAttribute?.initializer;
-  if (initializer === undefined || !ts.isStringLiteral(initializer)) return undefined;
+  const path =
+    initializer !== undefined && ts.isJsxExpression(initializer)
+      ? initializer.expression
+      : initializer;
+  if (
+    path === undefined ||
+    (!ts.isStringLiteral(path) && !ts.isNoSubstitutionTemplateLiteral(path))
+  ) {
+    return undefined;
+  }
   const position = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
   return {
     column: position.character + 1,
     fileId,
-    id: createId(`${fileId}:route:${initializer.text}:${node.pos}`),
+    id: createId(`${fileId}:route:${path.text}:${node.pos}`),
     kind: "react-router",
     line: position.line + 1,
-    path: initializer.text,
+    path: path.text,
   };
 }
 
@@ -483,6 +634,7 @@ function createExportStatement(
   fileId: string,
   source?: string,
   isAnonymous = false,
+  importedName?: string,
 ): ExportStatement {
   return {
     fileId,
@@ -492,6 +644,7 @@ function createExportStatement(
     line: lineOf(node, sourceFile),
     name,
     ...(source === undefined ? {} : { source }),
+    ...(source === undefined || importedName === undefined ? {} : { importedName }),
   };
 }
 
@@ -624,6 +777,18 @@ function getImportSpecifiers(clause: ts.ImportClause | undefined): readonly stri
   return [...names, ...clause.namedBindings.elements.map((element) => element.name.text)];
 }
 
+function getImportedNames(clause: ts.ImportClause | undefined): readonly string[] {
+  if (clause === undefined) return [];
+  const names = clause.name === undefined ? [] : ["default"];
+  const bindings = clause.namedBindings;
+  if (bindings === undefined) return names;
+  if (ts.isNamespaceImport(bindings)) return [...names, "*"];
+  return [
+    ...names,
+    ...bindings.elements.map((entry) => entry.propertyName?.text ?? entry.name.text),
+  ];
+}
+
 function getStatementNames(statement: ts.Statement): readonly string[] {
   if (
     (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) &&
@@ -635,12 +800,6 @@ function getStatementNames(statement: ts.Statement): readonly string[] {
       ts.isIdentifier(declaration.name) ? [declaration.name.text] : [],
     );
   return [];
-}
-
-function getExpressionName(expression: ts.Expression): string | undefined {
-  if (ts.isIdentifier(expression)) return expression.text;
-  if (ts.isPropertyAccessExpression(expression)) return expression.name.text;
-  return undefined;
 }
 
 function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
@@ -664,23 +823,16 @@ function isParsableFile(file: ProjectFile): boolean {
   );
 }
 
-function isReactComponentWrapper(initializer: ts.Expression): boolean {
-  return (
-    ts.isCallExpression(initializer) &&
-    ["memo", "forwardRef", "lazy"].includes(getExpressionName(initializer.expression) ?? "")
-  );
-}
-
 function lineOf(node: ts.Node, sourceFile: ts.SourceFile): number {
   return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
 }
 
-function collectNestedHookNames(node: ts.Node): readonly string[] {
+function collectNestedHookNames(node: ts.Node, checker: ts.TypeChecker): readonly string[] {
   const names = new Set<string>();
   const visit = (child: ts.Node): void => {
     if (ts.isCallExpression(child)) {
-      const name = getExpressionName(child.expression);
-      if (name?.startsWith("use")) names.add(name);
+      const name = hookName(child.expression, checker);
+      if (name !== undefined) names.add(name);
     }
     ts.forEachChild(child, visit);
   };

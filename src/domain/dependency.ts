@@ -9,6 +9,8 @@ export interface Dependency {
 export interface ImportStatement {
   readonly column?: number;
   readonly fileId: string;
+  /** Export names as spelled in the source module, before local aliases. */
+  readonly importedNames?: readonly string[];
   readonly isDynamic: boolean;
   readonly isTypeOnly: boolean;
   readonly line: number;
@@ -34,5 +36,7 @@ export interface ExportStatement {
   readonly isTypeOnly: boolean;
   readonly line: number;
   readonly name: string;
+  /** Name forwarded from source, or "*" for a namespace or star re-export. */
+  readonly importedName?: string;
   readonly source?: string;
 }

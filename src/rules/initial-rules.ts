@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 
 import { type Finding, type FindingEvidence, FrameworkType, Severity } from "../domain/index.js";
+import { collectUsedExports } from "./export-usage.js";
 
 import type { Rule, RuleContext } from "./rule.js";
 import type { RuleRegistry } from "./rule-registry.js";
@@ -127,13 +128,13 @@ export const INITIAL_RULES: readonly Rule[] = [
       }),
   ),
   createRule("unused-export", "Unused export", "imports", Severity.Info, (context, rule) => {
-    const importedNames = new Set(context.model.imports.flatMap((entry) => entry.specifiers));
+    const used = collectUsedExports(context);
     return context.model.exports.flatMap((entry) =>
       !isFrameworkManagedExport(context, entry.fileId) &&
       !entry.isDefault &&
       entry.name !== "default" &&
       entry.name !== "*" &&
-      !importedNames.has(entry.name)
+      !used.get(entry.fileId)?.has(entry.name.replace(/^\* as /u, ""))
         ? [
             finding(
               rule,
