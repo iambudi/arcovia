@@ -40,7 +40,7 @@ Each finding contains the information needed to decide whether to act:
 - **Severity** helps you distinguish informational debt from warnings and errors.
 - **Recommendation** gives a suggested next step.
 
-Use the report filters to narrow the list by severity, category, or rule. A useful review session starts with errors and warnings, then considers whether a group of informational findings reveals a broader pattern.
+Combine severity, category, and rule filters to narrow the list. Select a category in **Category health** to open its findings directly. Use **Previous** and **Next** to move through matching results, 50 per page. Changing a filter takes you back to the first page.
 
 When a finding is not actionable, verify that it reflects a real exception before dismissing it. If the exception represents an intentional architectural boundary, consider capturing that decision in a [custom policy rule](../custom-policy-rules/).
 

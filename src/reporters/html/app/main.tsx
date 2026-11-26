@@ -17,6 +17,15 @@ type Severity = (typeof SEVERITIES)[number];
 type Page = "dashboard" | "findings" | "graph" | "metrics" | "policies" | "recommendations";
 type AnalysisGraphNode = AnalysisJsonFile["graph"]["nodes"][number];
 
+interface FindingFilters {
+  readonly severity: Severity | "all";
+  readonly category: string;
+  readonly ruleId: string;
+}
+
+const DEFAULT_FINDING_FILTERS: FindingFilters = { severity: "all", category: "", ruleId: "" };
+const FINDINGS_PER_PAGE = 50;
+
 interface GraphGroup {
   readonly id: string;
   readonly kind: "external" | "missing" | "user";
@@ -36,22 +45,32 @@ function severityRank(severity: Severity): number {
 
 function App({ analysis }: { readonly analysis: AnalysisJsonFile }) {
   const [page, setPage] = useState<Page>("dashboard");
-  const [severity, setSeverity] = useState<Severity | "all">("all");
+  const [findingView, setFindingView] = useState({ filters: DEFAULT_FINDING_FILTERS, page: 1 });
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const findings = useMemo(
+  const orderedFindings = useMemo(
     () =>
-      analysis.findings
-        .filter((finding) => {
-          return severity === "all" || finding.severity === severity;
-        })
-        .sort(
-          (left, right) =>
-            severityRank(left.severity) - severityRank(right.severity) ||
-            left.ruleId.localeCompare(right.ruleId) ||
-            left.location.file.localeCompare(right.location.file) ||
-            left.location.line - right.location.line,
-        ),
-    [analysis.findings, severity],
+      [...analysis.findings].sort(
+        (left, right) =>
+          severityRank(left.severity) - severityRank(right.severity) ||
+          left.ruleId.localeCompare(right.ruleId) ||
+          left.location.file.localeCompare(right.location.file) ||
+          left.location.line - right.location.line,
+      ),
+    [analysis.findings],
+  );
+  const findingCategories = useMemo(
+    () =>
+      [
+        ...new Set([
+          ...analysis.score.categories.map(({ category }) => category),
+          ...analysis.findings.map(({ category }) => category),
+        ]),
+      ].sort(),
+    [analysis.findings, analysis.score.categories],
+  );
+  const findingRules = useMemo(
+    () => [...new Set(analysis.findings.map(({ ruleId }) => ruleId))].sort(),
+    [analysis.findings],
   );
   const pages: readonly { readonly id: Page; readonly label: string }[] = [
     { id: "dashboard", label: "Overview" },
@@ -61,6 +80,11 @@ function App({ analysis }: { readonly analysis: AnalysisJsonFile }) {
     { id: "metrics", label: "Metrics" },
     { id: "recommendations", label: "Recommendations" },
   ];
+
+  function openFindings(category: string): void {
+    setFindingView({ filters: { ...DEFAULT_FINDING_FILTERS, category }, page: 1 });
+    setPage("findings");
+  }
 
   return (
     <main className="shell" data-theme={theme}>
@@ -119,10 +143,18 @@ function App({ analysis }: { readonly analysis: AnalysisJsonFile }) {
         </header>
         <section className="content">
           {page === "dashboard" && (
-            <Dashboard analysis={analysis} onCategory={() => setPage("findings")} />
+            <Dashboard analysis={analysis} onExploreFindings={openFindings} />
           )}
           {page === "findings" && (
-            <Findings findings={findings} severity={severity} setSeverity={setSeverity} />
+            <Findings
+              categories={findingCategories}
+              findings={orderedFindings}
+              filters={findingView.filters}
+              page={findingView.page}
+              ruleIds={findingRules}
+              onFilters={(filters) => setFindingView({ filters, page: 1 })}
+              onPage={(page) => setFindingView((view) => ({ ...view, page }))}
+            />
           )}
           {page === "policies" && <Policies analysis={analysis} />}
           {page === "graph" && <Graph analysis={analysis} />}
@@ -201,10 +233,10 @@ function Policies({ analysis }: { readonly analysis: AnalysisJsonFile }) {
 
 function Dashboard({
   analysis,
-  onCategory,
+  onExploreFindings,
 }: {
   readonly analysis: AnalysisJsonFile;
-  readonly onCategory: () => void;
+  readonly onExploreFindings: (category: string) => void;
 }) {
   return (
     <>
@@ -333,13 +365,18 @@ function Dashboard({
             <p className="eyebrow">SIGNAL MAP</p>
             <h2>Category health</h2>
           </div>
-          <button onClick={onCategory} type="button">
+          <button onClick={() => onExploreFindings("")} type="button">
             Explore findings →
           </button>
         </div>
         <div className="category-grid">
           {analysis.score.categories.map((category) => (
-            <button className="category" key={category.category} onClick={onCategory} type="button">
+            <button
+              className="category"
+              key={category.category}
+              onClick={() => onExploreFindings(category.category)}
+              type="button"
+            >
               <span>{category.category}</span>
               <strong>{category.score}</strong>
               <i>
@@ -391,43 +428,111 @@ function Dashboard({
 }
 
 function Findings({
+  categories,
   findings,
-  severity,
-  setSeverity,
+  filters,
+  page,
+  ruleIds,
+  onFilters,
+  onPage,
 }: {
+  readonly categories: readonly string[];
   readonly findings: readonly AnalysisJsonFinding[];
-  readonly severity: Severity | "all";
-  readonly setSeverity: (value: Severity | "all") => void;
+  readonly filters: FindingFilters;
+  readonly page: number;
+  readonly ruleIds: readonly string[];
+  readonly onFilters: (filters: FindingFilters) => void;
+  readonly onPage: (page: number) => void;
 }) {
+  const matches = useMemo(
+    () =>
+      findings.filter(
+        ({ severity, category, ruleId }) =>
+          (filters.severity === "all" || filters.severity === severity) &&
+          (filters.category === "" || filters.category === category) &&
+          (filters.ruleId === "" || filters.ruleId === ruleId),
+      ),
+    [findings, filters],
+  );
+  const pageCount = Math.ceil(matches.length / FINDINGS_PER_PAGE);
+  const start = (page - 1) * FINDINGS_PER_PAGE;
+  const end = Math.min(start + FINDINGS_PER_PAGE, matches.length);
   return (
     <>
       <div className="section-heading">
         <div>
           <p className="eyebrow">FINDINGS EXPLORER</p>
-          <h2>{findings.length} matching signals</h2>
+          <h2>
+            <span role="status">{matches.length} matching signals</span>
+          </h2>
         </div>
-        <div className="filters">
-          {(["all", ...SEVERITIES] as const).map((value) => (
-            <button
-              className={severity === value ? "selected" : ""}
-              key={value}
-              onClick={() => setSeverity(value)}
-              type="button"
-            >
-              {value}
-            </button>
-          ))}
-        </div>
+        <fieldset className="finding-severity">
+          <legend>Severity</legend>
+          <div className="filters">
+            {(["all", ...SEVERITIES] as const).map((value) => (
+              <button
+                aria-pressed={filters.severity === value}
+                className={filters.severity === value ? "selected" : ""}
+                key={value}
+                onClick={() => onFilters({ ...filters, severity: value })}
+                type="button"
+              >
+                {value}
+              </button>
+            ))}
+          </div>
+        </fieldset>
       </div>
+      <div className="filters finding-selects">
+        <label>
+          Category
+          <select
+            value={filters.category}
+            onChange={(event) => onFilters({ ...filters, category: event.currentTarget.value })}
+          >
+            <option value="">All categories</option>
+            {categories.map((category) => (
+              <option key={category} value={category}>
+                {category}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Rule
+          <select
+            value={filters.ruleId}
+            onChange={(event) => onFilters({ ...filters, ruleId: event.currentTarget.value })}
+          >
+            <option value="">All rules</option>
+            {ruleIds.map((ruleId) => (
+              <option key={ruleId} value={ruleId}>
+                {ruleId}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {pageCount > 1 && (
+        <nav aria-label="Findings pages" className="findings-pagination">
+          <span role="status">
+            {start + 1}–{end} of {matches.length} · Page {page} of {pageCount}
+          </span>
+          <div className="filters">
+            <button disabled={page === 1} onClick={() => onPage(page - 1)} type="button">
+              Previous
+            </button>
+            <button disabled={page === pageCount} onClick={() => onPage(page + 1)} type="button">
+              Next
+            </button>
+          </div>
+        </nav>
+      )}
       <section className="findings">
-        {findings.slice(0, 250).map((finding) => (
+        {matches.slice(start, end).map((finding) => (
           <FindingCard finding={finding} key={finding.id} />
         ))}
-        {findings.length > 250 && (
-          <p className="notice">
-            Showing the first 250 results. Choose a severity filter to focus the explorer.
-          </p>
-        )}
+        {matches.length === 0 && <p className="notice">No findings match these filters.</p>}
       </section>
     </>
   );
