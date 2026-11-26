@@ -8,6 +8,7 @@ import {
   type PolicyDefinition,
   RECOMMENDED_POLICY_PRESET,
 } from "../policies/index.js";
+import { RULE_THRESHOLDS } from "../rules/rule-thresholds.js";
 
 interface PolicyFile {
   readonly extends?: readonly string[];
@@ -21,7 +22,7 @@ const DEFAULT_SCORE_PENALTIES: Readonly<Partial<Record<Severity, number>>> = {
   [SeverityValue.Warning]: 0.5,
 };
 
-/** Loads and validates architecture policies from the analyzed project's root. */
+/** Loads and validates policy and built-in threshold settings from the project root. */
 export async function loadPolicyConfiguration(projectRoot: string): Promise<PolicyConfiguration> {
   const path = join(projectRoot, POLICY_FILE);
   let parsed: unknown;
@@ -41,10 +42,11 @@ export async function loadPolicyConfiguration(projectRoot: string): Promise<Poli
 export function resolvePolicyConfiguration(value: unknown): PolicyConfiguration {
   if (value === undefined) return mergePolicies([], [], DEFAULT_SCORE_PENALTIES, "none", []);
   if (!isRecord(value)) throw invalid("Configuration must be a JSON object.");
-  assertKnownKeys(value, ["extends", "policies", "policyScore"]);
+  assertKnownKeys(value, ["extends", "policies", "policyScore", "rules"]);
   const file = value as PolicyFile;
   const extensions = validateExtensions(file.extends);
   const policies = validateDefinitions(value.policies);
+  const ruleThresholds = validateRuleThresholds(value.rules);
   const presets = extensions.flatMap((extension) => {
     if (extension === "arcovia:recommended") return RECOMMENDED_POLICY_PRESET;
     throw invalid(`Unknown policy preset: ${extension}.`);
@@ -55,6 +57,7 @@ export function resolvePolicyConfiguration(value: unknown): PolicyConfiguration 
     validateScorePenalties(file.policyScore),
     "project",
     extensions,
+    ruleThresholds,
   );
 }
 
@@ -64,6 +67,7 @@ function mergePolicies(
   scorePenalties: Readonly<Partial<Record<Severity, number>>>,
   source: PolicyConfiguration["source"],
   presets: readonly string[],
+  ruleThresholds?: PolicyConfiguration["ruleThresholds"],
 ): PolicyConfiguration {
   const merged = new Map<string, ArchitecturePolicy>();
   for (const policy of presetPolicies)
@@ -80,9 +84,34 @@ function mergePolicies(
       [...merged.values()].sort((left, right) => left.id.localeCompare(right.id)),
     ),
     presets: Object.freeze([...presets]),
+    ...(ruleThresholds === undefined ? {} : { ruleThresholds }),
     scorePenalties: Object.freeze({ ...scorePenalties }),
     source,
   };
+}
+
+function validateRuleThresholds(value: unknown): PolicyConfiguration["ruleThresholds"] {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw invalid("rules must be an object.");
+  const overrides = Object.entries(value).map(([id, options]) => {
+    const definition = RULE_THRESHOLDS.get(id);
+    if (definition === undefined) throw invalid(`No configurable threshold for rule: ${id}.`);
+    const { option } = definition;
+    const field = `rules.${id}.${option}`;
+    if (!isRecord(options)) throw invalid(`rules.${id} must be an object containing ${option}.`);
+    const unknown = Object.keys(options).find((key) => key !== option);
+    if (unknown !== undefined) throw invalid(`Unknown threshold option: rules.${id}.${unknown}.`);
+
+    const limit = options[option];
+    if (typeof limit !== "number" || !Number.isFinite(limit) || limit < 0) {
+      throw invalid(`${field} must be a finite non-negative number.`);
+    }
+    if (!definition.allowFraction && !Number.isSafeInteger(limit)) {
+      throw invalid(`${field} must be a non-negative safe integer.`);
+    }
+    return [id, Object.freeze({ [option]: limit })] as const;
+  });
+  return Object.freeze(Object.fromEntries(overrides));
 }
 
 function toArchitecturePolicy(

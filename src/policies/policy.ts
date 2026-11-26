@@ -27,5 +27,6 @@ export interface ArchitecturePolicy {
 /** Policy settings resolved for one analysis run. */
 export interface PolicyConfiguration extends PolicyConfigurationState {
   readonly policies: readonly ArchitecturePolicy[];
+  readonly ruleThresholds?: Readonly<Record<string, Readonly<Record<string, number>>>>;
   readonly scorePenalties: Readonly<Partial<Record<Severity, number>>>;
 }

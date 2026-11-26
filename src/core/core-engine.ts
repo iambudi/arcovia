@@ -122,7 +122,10 @@ export class CoreEngine {
       timings,
       () =>
         this.dependencies.ruleEngine.execute({
-          configuration: this.dependencies.ruleConfiguration,
+          configuration: withRuleThresholds(
+            this.dependencies.ruleConfiguration,
+            policyConfiguration?.ruleThresholds,
+          ),
           graph,
           logger,
           model,
@@ -223,6 +226,19 @@ export class CoreEngine {
   private throwIfAborted(signal: AbortSignal | undefined): void {
     if (signal?.aborted) throw new AnalysisAbortedError();
   }
+}
+
+function withRuleThresholds(
+  configuration: RuleConfiguration,
+  thresholds: PolicyConfiguration["ruleThresholds"],
+): RuleConfiguration {
+  if (thresholds === undefined) return configuration;
+  const overrides = Object.entries(thresholds).map(([id, override]) => {
+    const existing = configuration.rules[id];
+    const settings = typeof existing === "string" ? { severity: existing } : existing;
+    return [id, { ...settings, ...override }] as const;
+  });
+  return { ...configuration, rules: { ...configuration.rules, ...Object.fromEntries(overrides) } };
 }
 
 function createMetrics(

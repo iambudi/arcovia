@@ -216,6 +216,75 @@ describe("Arcovia CLI", () => {
     }
   });
 
+  it("applies root JSX thresholds without affecting default runs or accepting typos", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-thresholds-"));
+    try {
+      const source = join(directory, "src");
+      const configPath = join(directory, ".arcovia.json");
+      await mkdir(source);
+      await writeFile(
+        join(directory, "package.json"),
+        JSON.stringify({ name: "threshold-fixture", dependencies: { react: "*" } }),
+      );
+      for (const [name, depth] of [
+        ["Nine", 9],
+        ["Ten", 10],
+        ["Eleven", 11],
+      ] as const) {
+        const jsx = `${"<div>".repeat(depth - 1)}<span />${"</div>".repeat(depth - 1)}`;
+        await writeFile(
+          join(source, `${name}.tsx`),
+          `export function ${name}() { return ${jsx}; }\n`,
+        );
+      }
+
+      const runtime = createDefaultDependencies();
+      const { dependencies, output } = createDependencies({
+        commandRunner: runtime.commandRunner,
+        currentDirectory: () => source,
+        fileSystem: runtime.fileSystem,
+      });
+      const args = ["node", "arcovia", "analyze", "--json"];
+      const jsxFindings = async () => {
+        const report = JSON.parse(
+          await readFile(join(directory, ".arcovia-report", "analysis.json"), "utf8"),
+        ) as AnalysisJsonFile;
+        return report.findings
+          .filter((finding) => finding.ruleId === "deeply-nested-jsx")
+          .map(({ description, evidence }) => [
+            description,
+            evidence.find(({ metric }) => metric === "threshold")?.actual,
+          ]);
+      };
+
+      expect(await run(args, dependencies)).toBe(ExitCode.Success);
+      expect(await jsxFindings()).toEqual([
+        ["Eleven has JSX depth 11.", 8],
+        ["Nine has JSX depth 9.", 8],
+        ["Ten has JSX depth 10.", 8],
+      ]);
+
+      await writeFile(
+        configPath,
+        JSON.stringify({ rules: { "deeply-nested-jsx": { maxDepth: 10 } } }),
+      );
+      expect(await run(args, dependencies)).toBe(ExitCode.Success);
+      expect(await jsxFindings()).toEqual([["Eleven has JSX depth 11.", 10]]);
+
+      await writeFile(
+        configPath,
+        JSON.stringify({ rules: { "deeply-nested-jsx": { maxDepht: 10 } } }),
+      );
+      expect(await run(args, dependencies)).toBe(ExitCode.GeneralFailure);
+      expect(output.join("")).toContain(
+        "Unknown threshold option: rules.deeply-nested-jsx.maxDepht.",
+      );
+      expect(await jsxFindings()).toEqual([["Eleven has JSX depth 11.", 10]]);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
   it("reports one policy violation per re-export declaration at its starting position", async () => {
     const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-policy-reexports-"));
     try {

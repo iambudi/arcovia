@@ -12,6 +12,7 @@ import { collectUsedExports } from "./export-usage.js";
 
 import type { Rule, RuleContext } from "./rule.js";
 import type { RuleRegistry } from "./rule-registry.js";
+import { RULE_THRESHOLDS } from "./rule-thresholds.js";
 
 /** Registers the high-confidence initial architecture rules supported by the MVP model. */
 export function registerInitialRules(registry: RuleRegistry): void {
@@ -57,7 +58,7 @@ export const INITIAL_RULES: readonly Rule[] = [
     "imports",
     Severity.Warning,
     (context, rule) => {
-      const maxDepth = threshold(context, rule.id, "maxDepth", 10);
+      const maxDepth = threshold(context, rule.id);
       return context.graph.statistics.maxDepth > maxDepth
         ? [
             finding(
@@ -115,7 +116,7 @@ export const INITIAL_RULES: readonly Rule[] = [
     Severity.Warning,
     (context, rule) =>
       context.model.modules.flatMap((module) => {
-        const maximum = threshold(context, rule.id, "maxExports", 30);
+        const maximum = threshold(context, rule.id);
         return posix.basename(module.path).startsWith("index.") && module.exports.length > maximum
           ? [
               finding(
@@ -164,7 +165,7 @@ export const INITIAL_RULES: readonly Rule[] = [
     Severity.Warning,
     (context, rule) =>
       context.model.components.flatMap((component) => {
-        const maximum = threshold(context, rule.id, "maxLines", 300);
+        const maximum = threshold(context, rule.id);
         return component.lineCount > maximum
           ? [
               finding(
@@ -189,7 +190,7 @@ export const INITIAL_RULES: readonly Rule[] = [
     Severity.Warning,
     (context, rule) =>
       context.model.components.flatMap((component) => {
-        const maximum = threshold(context, rule.id, "maxProps", 10);
+        const maximum = threshold(context, rule.id);
         return component.props.length > maximum
           ? [
               finding(
@@ -214,7 +215,7 @@ export const INITIAL_RULES: readonly Rule[] = [
     Severity.Warning,
     (context, rule) =>
       context.model.components.flatMap((component) => {
-        const maximum = threshold(context, rule.id, "maxDepth", 8);
+        const maximum = threshold(context, rule.id);
         return component.jsxDepth > maximum
           ? [
               finding(
@@ -234,7 +235,7 @@ export const INITIAL_RULES: readonly Rule[] = [
   ),
   createRule("too-many-hooks", "Too many hooks", "hooks", Severity.Warning, (context, rule) =>
     context.model.components.flatMap((component) => {
-      const maximum = threshold(context, rule.id, "maxHooks", 15);
+      const maximum = threshold(context, rule.id);
       return component.hooks.length > maximum
         ? [
             finding(
@@ -278,7 +279,7 @@ export const INITIAL_RULES: readonly Rule[] = [
   ),
   createRule("god-module", "God module", "architecture", Severity.Warning, (context, rule) => {
     const { incoming, outgoing, nodes } = graphRuleIndex(context);
-    const maximum = threshold(context, rule.id, "maxScore", 50);
+    const maximum = threshold(context, rule.id);
     return context.model.modules.flatMap((module) => {
       const node = nodes.get(module.id);
       const fanOut = outgoing.get(module.id) ?? 0;
@@ -327,7 +328,6 @@ export const INITIAL_RULES: readonly Rule[] = [
       context,
       rule,
       "source",
-      20,
       "outgoing dependencies",
       "Reduce dependencies or split responsibilities.",
     ),
@@ -337,7 +337,6 @@ export const INITIAL_RULES: readonly Rule[] = [
       context,
       rule,
       "target",
-      30,
       "incoming dependencies",
       "Extract a stable interface or split responsibility.",
     ),
@@ -350,7 +349,7 @@ export const INITIAL_RULES: readonly Rule[] = [
     (context, rule) =>
       context.model.routes.flatMap((route) => {
         const depth = route.path.split("/").filter(Boolean).length;
-        const maximum = threshold(context, rule.id, "maxDepth", 8);
+        const maximum = threshold(context, rule.id);
         return depth > maximum
           ? [
               finding(
@@ -377,8 +376,6 @@ export const INITIAL_RULES: readonly Rule[] = [
       moduleThresholdRule(
         context,
         rule,
-        "maxLines",
-        500,
         "lineCount",
         "Module exceeds recommended size",
         "Split the module by responsibility.",
@@ -393,8 +390,6 @@ export const INITIAL_RULES: readonly Rule[] = [
       moduleThresholdRule(
         context,
         rule,
-        "maxImports",
-        50,
         "imports",
         "Module imports too many dependencies",
         "Extract focused collaborators or reduce dependency breadth.",
@@ -409,8 +404,6 @@ export const INITIAL_RULES: readonly Rule[] = [
       moduleThresholdRule(
         context,
         rule,
-        "maxExports",
-        40,
         "exports",
         "Module exports too many symbols",
         "Split public APIs into focused modules.",
@@ -424,7 +417,7 @@ export const INITIAL_RULES: readonly Rule[] = [
     (context, rule) =>
       context.model.imports.flatMap((entry) => {
         const traversals = entry.source.split("../").length - 1;
-        const maximum = threshold(context, rule.id, "maxParentTraversals", 4);
+        const maximum = threshold(context, rule.id);
         return traversals > maximum
           ? [
               finding(
@@ -504,11 +497,12 @@ function finding(
 function evidence(metric: string, value: FindingEvidence["value"]): FindingEvidence {
   return { metric, value };
 }
-function threshold(context: RuleContext, id: string, name: string, fallback: number): number {
+function threshold(context: RuleContext, id: string): number {
+  const definition = RULE_THRESHOLDS.get(id);
+  if (definition === undefined) throw new Error(`Missing threshold definition for ${id}.`);
   const setting = context.configuration.rules[id];
-  return typeof setting === "object" && typeof setting?.[name] === "number"
-    ? setting[name]
-    : fallback;
+  const value = typeof setting === "object" ? setting?.[definition.option] : undefined;
+  return typeof value === "number" ? value : definition.defaultValue;
 }
 
 interface GraphRuleIndex {
@@ -544,11 +538,10 @@ function fanRule(
   context: RuleContext,
   rule: Rule,
   direction: "source" | "target",
-  fallback: number,
   label: string,
   recommendation: string,
 ): readonly Finding[] {
-  const maximum = threshold(context, rule.id, "maxDependencies", fallback);
+  const maximum = threshold(context, rule.id);
   const { incoming, outgoing } = graphRuleIndex(context);
   const counts = direction === "source" ? outgoing : incoming;
   return context.graph.nodes.flatMap((node) => {
@@ -599,13 +592,11 @@ function isToolingConfigFile(path: string): boolean {
 function moduleThresholdRule(
   context: RuleContext,
   rule: Rule,
-  setting: string,
-  fallback: number,
   metric: "lineCount" | "imports" | "exports",
   title: string,
   recommendation: string,
 ): readonly Finding[] {
-  const maximum = threshold(context, rule.id, setting, fallback);
+  const maximum = threshold(context, rule.id);
   return context.model.modules.flatMap((module) => {
     const value = metric === "lineCount" ? module.lineCount : module[metric].length;
     return value > maximum
@@ -626,7 +617,7 @@ function moduleThresholdRule(
   });
 }
 function excessiveFolderFiles(context: RuleContext, rule: Rule): readonly Finding[] {
-  const maximum = threshold(context, rule.id, "maxFiles", 100);
+  const maximum = threshold(context, rule.id);
   const counts = new Map<string, number>();
   for (const file of context.project.files) {
     const folder = posix.dirname(file.relativePath);

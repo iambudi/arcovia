@@ -105,6 +105,42 @@ To disable an inherited policy:
 
 Without `.arcovia.json`, Arcovia runs its built-in rules but no policy preset. With a configuration file and no `extends`, only policies declared in that file are evaluated.
 
+## Built-in rule thresholds
+
+Use `rules` in the same project-root `.arcovia.json` to override thresholds for built-in rules. You can use `rules` by itself or alongside custom policies and presets.
+
+```json
+{
+  "rules": {
+    "deeply-nested-jsx": { "maxDepth": 10 },
+    "large-component": { "maxLines": 350 },
+    "deep-dependency-chain": { "maxDepth": 12 }
+  }
+}
+```
+
+With `maxDepth: 10`, JSX at depth 10 passes this rule and depth 11 triggers a finding. Omitted rules retain their defaults. Thresholds can affect the architecture score by changing which findings are reported.
+
+| Rule | Option | Default |
+| --- | --- | ---: |
+| `barrel-file-overuse` | `maxExports` | 30 |
+| `deep-dependency-chain` | `maxDepth` | 10 |
+| `deeply-nested-jsx` | `maxDepth` | 8 |
+| `deeply-nested-routes` | `maxDepth` | 8 |
+| `excessive-export-count` | `maxExports` | 40 |
+| `excessive-file-count` | `maxFiles` | 100 |
+| `excessive-props` | `maxProps` | 10 |
+| `god-module` | `maxScore` | 50 |
+| `heavy-import-hub` | `maxImports` | 50 |
+| `high-fan-in` | `maxDependencies` | 30 |
+| `high-fan-out` | `maxDependencies` | 20 |
+| `large-component` | `maxLines` | 300 |
+| `long-relative-import` | `maxParentTraversals` | 4 |
+| `oversized-module` | `maxLines` | 500 |
+| `too-many-hooks` | `maxHooks` | 15 |
+
+Thresholds must be non-negative safe integers. The `god-module` score also accepts non-negative decimals. Arcovia stops with a configuration error for unsupported rule IDs, unknown options, or invalid values.
+
 ## Matching and reporting
 
 Patterns match normalized, project-relative paths using forward slashes. Arcovia resolves local relative imports and supported aliases before evaluating a policy, so equivalent import spellings point to the same target.

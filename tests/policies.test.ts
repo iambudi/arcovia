@@ -180,6 +180,48 @@ describe("architecture policies", () => {
     );
   });
 
+  it("keeps rule thresholds alongside policy presets and accepts fractional complexity scores", () => {
+    const configuration = resolvePolicyConfiguration({
+      extends: ["arcovia:recommended"],
+      policyScore: { warning: 0.25 },
+      rules: {
+        "deep-dependency-chain": { maxDepth: 12 },
+        "god-module": { maxScore: 52.5 },
+        "large-component": { maxLines: 350 },
+      },
+    });
+    expect(configuration.policies.length).toBeGreaterThan(0);
+    expect(configuration.scorePenalties).toEqual({ warning: 0.25 });
+    expect(configuration.ruleThresholds).toEqual({
+      "deep-dependency-chain": { maxDepth: 12 },
+      "god-module": { maxScore: 52.5 },
+      "large-component": { maxLines: 350 },
+    });
+  });
+
+  it.each([
+    [null, "rules must be an object."],
+    [{ "unknown-rule": { maxDepth: 10 } }, "No configurable threshold for rule: unknown-rule."],
+    [
+      { "no-circular-imports": { maxDepth: 10 } },
+      "No configurable threshold for rule: no-circular-imports.",
+    ],
+    [
+      { "deeply-nested-jsx": "off" },
+      "rules.deeply-nested-jsx must be an object containing maxDepth.",
+    ],
+    [
+      { "deeply-nested-jsx": { maxDepth: 10, severity: "error" } },
+      "Unknown threshold option: rules.deeply-nested-jsx.severity.",
+    ],
+    [{ "deeply-nested-jsx": { maxDepth: "10" } }, "maxDepth must be a finite non-negative number."],
+    [{ "deeply-nested-jsx": { maxDepth: -1 } }, "maxDepth must be a finite non-negative number."],
+    [{ "deeply-nested-jsx": { maxDepth: 10.5 } }, "maxDepth must be a non-negative safe integer."],
+    [{ "god-module": { maxScore: Infinity } }, "maxScore must be a finite non-negative number."],
+  ])("rejects invalid rule settings %j", (rules, message) => {
+    expect(() => resolvePolicyConfiguration({ rules })).toThrow(message);
+  });
+
   it.each([null, "false", 0])("rejects non-boolean enabled value %j", (enabled) => {
     expect(() =>
       resolvePolicyConfiguration({
