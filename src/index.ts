@@ -9,4 +9,3 @@ export * from "./rules/index.js";
 export * from "./scanner/index.js";
 export * from "./score/index.js";
 export * from "./shared/index.js";
-export * from "./utils/index.js";

@@ -6,7 +6,6 @@ export interface AnalyzeProjectInput {
   readonly benchmark?: AnalysisBenchmarkProfile;
   readonly generateHtml: boolean;
   readonly generateJson: boolean;
-  readonly generateMarkdown: boolean;
   readonly outputPath?: string;
   readonly projectPath: string;
   readonly verbose: boolean;

@@ -6,7 +6,6 @@
     "dev": "astro dev",
     "start": "astro dev",
     "build": "astro build",
-    "build:pages": "SITE_BASE=/arcovia astro build",
     "preview": "astro preview",
     "astro": "astro"
   },

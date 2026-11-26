@@ -11,7 +11,7 @@ import type {
   CommandRunner,
   Spinner,
 } from "../src/cli/index.js";
-import { isCliEntrypoint, run } from "../src/cli/index.js";
+import { ExitCode, isCliEntrypoint, run } from "../src/cli/index.js";
 import { FrameworkType, PackageManager, WorkspaceType } from "../src/domain/index.js";
 import type { AnalysisJsonFile } from "../src/reporters/index.js";
 import { Logger } from "../src/shared/index.js";
@@ -109,7 +109,6 @@ describe("Arcovia CLI", () => {
       {
         generateHtml: true,
         generateJson: true,
-        generateMarkdown: false,
         outputPath: resolve("/workspace", "reports"),
         projectPath: resolve("/workspace", "apps/web"),
         verbose: true,
@@ -143,11 +142,20 @@ describe("Arcovia CLI", () => {
       {
         generateHtml: true,
         generateJson: true,
-        generateMarkdown: false,
         projectPath: "/workspace",
         verbose: false,
       },
     ]);
+  });
+
+  it("rejects the unsupported Markdown flag before starting analysis", async () => {
+    const { dependencies, output, spinner } = createDependencies();
+
+    expect(await run(["node", "arcovia", "analyze", "--markdown"], dependencies)).toBe(
+      ExitCode.InvalidArguments,
+    );
+    expect(output.join("")).toContain("unknown option '--markdown'");
+    expect(spinner.messages).toEqual([]);
   });
 
   it("loads root policies and writes the default report at the root when invoked from a subdirectory", async () => {

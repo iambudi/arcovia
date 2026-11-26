@@ -18,7 +18,6 @@ export interface AnalyzeOptions {
   readonly benchmark?: string | true;
   readonly html?: boolean;
   readonly json?: boolean;
-  readonly markdown?: boolean;
   readonly open?: boolean;
   readonly output?: string;
   readonly verbose?: boolean;
@@ -32,7 +31,6 @@ export function register(program: Command, dependencies: CliDependencies): void 
     .description("Analyze a project and generate requested reports")
     .option("--html", "generate an HTML report")
     .option("--json", "generate an analysis JSON artifact")
-    .option("--markdown", "generate a Markdown report")
     .option("--open", "open the generated HTML report in your default browser")
     .option(
       "--benchmark [path]",
@@ -45,7 +43,7 @@ export function register(program: Command, dependencies: CliDependencies): void 
       const cliConfiguration = createCliConfiguration(dependencies.configuration, options);
       const currentDirectory = dependencies.currentDirectory();
       const resolvedProjectPath = resolve(currentDirectory, projectPath ?? ".");
-      const generateDefaultReports = !options.html && !options.json && !options.markdown;
+      const generateDefaultReports = !options.html && !options.json;
       const generateHtml = options.html || options.open || generateDefaultReports;
       const explicitOutputPath =
         options.output === undefined ? undefined : resolve(currentDirectory, options.output);
@@ -66,7 +64,6 @@ export function register(program: Command, dependencies: CliDependencies): void 
           ...(benchmark === undefined ? {} : { benchmark }),
           generateHtml,
           generateJson: options.json ?? generateDefaultReports,
-          generateMarkdown: options.markdown ?? false,
           ...(explicitOutputPath === undefined ? {} : { outputPath: explicitOutputPath }),
           projectPath: resolvedProjectPath,
           verbose: cliConfiguration.verbose,
