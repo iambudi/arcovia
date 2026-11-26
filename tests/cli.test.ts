@@ -13,6 +13,7 @@ import type {
 } from "../src/cli/index.js";
 import { isCliEntrypoint, run } from "../src/cli/index.js";
 import { FrameworkType, PackageManager, WorkspaceType } from "../src/domain/index.js";
+import type { AnalysisJsonFile } from "../src/reporters/index.js";
 import { Logger } from "../src/shared/index.js";
 
 class RecordingSpinner implements Spinner {
@@ -202,6 +203,92 @@ describe("Arcovia CLI", () => {
           }),
         ]),
       });
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("reports one policy violation per re-export declaration at its starting position", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-policy-reexports-"));
+    try {
+      await writeFile(join(directory, "package.json"), JSON.stringify({ name: "workspace" }));
+      await writeFile(join(directory, "pnpm-workspace.yaml"), "packages: [apps/*]\n");
+      await writeFile(
+        join(directory, ".arcovia.json"),
+        JSON.stringify({
+          policies: [
+            {
+              id: "server-boundary",
+              description: "Do not import Web server code",
+              from: ["apps/**/src/ui.ts"],
+              disallow: ["apps/web/src/server.ts"],
+              severity: "error",
+            },
+          ],
+        }),
+      );
+      for (const name of ["web", "admin"]) {
+        const packageRoot = join(directory, "apps", name);
+        await mkdir(join(packageRoot, "src"), { recursive: true });
+        await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name }));
+        await writeFile(
+          join(packageRoot, "tsconfig.json"),
+          JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }),
+        );
+        await writeFile(join(packageRoot, "src", "server.ts"), "export const a = 1, b = 2;\n");
+      }
+      const firstOnLine = 'export { a as c } from "@/server";';
+      const staticImport = 'import { a as local } from "@/server";';
+      const webUi = "apps/web/src/ui.ts";
+      await writeFile(
+        join(directory, webUi),
+        [
+          "export {",
+          "  a,",
+          "  b,",
+          '} from "@/server";',
+          `${firstOnLine} export { b as d } from "@/server";`,
+          `${staticImport} export {} from "@/server";`,
+        ].join("\n"),
+      );
+      await writeFile(join(directory, "apps/admin/src/ui.ts"), 'import { a } from "@/server";\n');
+
+      const runtime = createDefaultDependencies();
+      const { dependencies } = createDependencies({
+        commandRunner: runtime.commandRunner,
+        currentDirectory: () => directory,
+        fileSystem: runtime.fileSystem,
+      });
+      expect(await run(["node", "arcovia", "analyze", "--json"], dependencies)).toBe(0);
+      const artifact = JSON.parse(
+        await readFile(join(directory, ".arcovia-report", "analysis.json"), "utf8"),
+      ) as AnalysisJsonFile;
+      const violations = artifact.findings.filter(({ ruleId }) => ruleId === "architecture-policy");
+
+      expect(violations).toHaveLength(5);
+      expect(new Set(violations.map(({ id }) => id)).size).toBe(5);
+      expect(violations.map(({ location }) => location)).toMatchObject([
+        { file: webUi, line: 1, column: 1 },
+        { file: webUi, line: 5, column: 1 },
+        { file: webUi, line: 5, column: firstOnLine.length + 2 },
+        { file: webUi, line: 6, column: 1 },
+        { file: webUi, line: 6, column: staticImport.length + 2 },
+      ]);
+      expect(artifact.analysis.policies).toMatchObject([
+        { id: "server-boundary", status: "failed", violationCount: 5, files: [webUi] },
+      ]);
+      expect(artifact.score.breakdown.deductions).toContainEqual(
+        expect.objectContaining({ ruleId: "architecture-policy", findingCount: 5 }),
+      );
+      const admin = artifact.graph.nodes.find(({ path }) => path === "apps/admin/src/ui.ts");
+      const adminServer = artifact.graph.nodes.find(
+        ({ path }) => path === "apps/admin/src/server.ts",
+      );
+      expect(admin).toBeDefined();
+      expect(adminServer).toBeDefined();
+      expect(artifact.graph.edges).toContainEqual(
+        expect.objectContaining({ source: admin?.id, target: adminServer?.id, isExternal: false }),
+      );
     } finally {
       await rm(directory, { force: true, recursive: true });
     }

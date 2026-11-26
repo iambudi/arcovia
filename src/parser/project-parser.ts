@@ -14,6 +14,7 @@ import {
   type ParseError,
   type ProjectFile,
   type ProjectModel,
+  type ReExportStatement,
   type Route,
 } from "../domain/index.js";
 
@@ -75,6 +76,17 @@ export class ProjectParser {
     const visit = (node: ts.Node): void => {
       if (ts.isImportDeclaration(node)) {
         model.imports.push(createImportStatement(node, sourceFile, projectFile.id));
+      } else if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
+        const position = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+        model.reExports.push({
+          column: position.character + 1,
+          fileId: projectFile.id,
+          isTypeOnly: node.isTypeOnly,
+          line: position.line + 1,
+          source: ts.isStringLiteral(node.moduleSpecifier)
+            ? node.moduleSpecifier.text
+            : node.moduleSpecifier.getText(sourceFile),
+        });
       } else if (
         ts.isCallExpression(node) &&
         node.expression.kind === ts.SyntaxKind.ImportKeyword
@@ -146,6 +158,7 @@ interface MutableProjectModel {
   imports: ImportStatement[];
   modules: Module[];
   parseErrors: ParseError[];
+  reExports: ReExportStatement[];
   routes: Route[];
   symbols: DomainSymbol[];
 }
@@ -157,6 +170,7 @@ interface MutableFileModel {
   hooks: Hook[];
   imports: ImportStatement[];
   module?: Module;
+  reExports: ReExportStatement[];
   routes: Route[];
   symbols: DomainSymbol[];
 }
@@ -168,6 +182,7 @@ function appendFileModel(model: MutableProjectModel, fileModel: MutableFileModel
   model.hooks.push(...fileModel.hooks);
   model.imports.push(...fileModel.imports);
   if (fileModel.module !== undefined) model.modules.push(fileModel.module);
+  model.reExports.push(...fileModel.reExports);
   model.routes.push(...fileModel.routes);
   model.symbols.push(...fileModel.symbols);
 }
@@ -251,11 +266,13 @@ function createImportStatement(
   const source = ts.isStringLiteral(node.moduleSpecifier)
     ? node.moduleSpecifier.text
     : node.moduleSpecifier.getText(sourceFile);
+  const position = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
   return {
+    column: position.character + 1,
     fileId,
     isDynamic: false,
     isTypeOnly: node.importClause?.isTypeOnly ?? false,
-    line: lineOf(node, sourceFile),
+    line: position.line + 1,
     source,
     specifiers: getImportSpecifiers(node.importClause),
     type: dependencyType(source),
@@ -550,6 +567,7 @@ function createEmptyModel(): MutableProjectModel {
     imports: [],
     modules: [],
     parseErrors: [],
+    reExports: [],
     routes: [],
     symbols: [],
   };
@@ -562,6 +580,7 @@ function createEmptyFileModel(_fileId: string): MutableFileModel {
     exports: [],
     hooks: [],
     imports: [],
+    reExports: [],
     routes: [],
     symbols: [],
   };
@@ -576,6 +595,7 @@ function freezeModel(model: MutableProjectModel): ProjectModel {
     imports: sortByFileAndLine(model.imports),
     modules: sortById(model.modules),
     parseErrors: sortByFileAndLine(model.parseErrors),
+    reExports: sortByFileAndLine(model.reExports),
     routes: sortById(model.routes),
     symbols: sortById(model.symbols),
   };

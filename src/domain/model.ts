@@ -1,5 +1,5 @@
 import type { Component } from "./component.js";
-import type { ExportStatement, ImportStatement } from "./dependency.js";
+import type { ExportStatement, ImportStatement, ReExportStatement } from "./dependency.js";
 import type { Module } from "./module.js";
 
 /** A hook declaration discovered in a source file. */
@@ -59,6 +59,8 @@ export interface ProjectModel {
   readonly imports: readonly ImportStatement[];
   readonly modules: readonly Module[];
   readonly parseErrors: readonly ParseError[];
+  /** Optional for models created before declaration-level re-exports were available. */
+  readonly reExports?: readonly ReExportStatement[];
   readonly routes: readonly Route[];
   readonly symbols: readonly Symbol[];
 }

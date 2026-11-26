@@ -11,6 +11,8 @@ import { createLocalModuleResolver } from "../graph/module-resolver.js";
 
 import type { ArchitecturePolicy, PolicyConfiguration } from "./policy.js";
 
+type PolicyDependency = Pick<ImportStatement, "column" | "fileId" | "line" | "source">;
+
 /** Evaluates configured module-boundary policies against resolved local imports. */
 export class PolicyEngine {
   public evaluate(input: {
@@ -20,7 +22,7 @@ export class PolicyEngine {
   }): { readonly evaluations: readonly PolicyEvaluation[]; readonly findings: readonly Finding[] } {
     const imports = [
       ...input.model.imports.filter((entry) => !entry.isDynamic),
-      ...reExports(input.model),
+      ...(input.model.reExports ?? legacyReExports(input.model)),
     ];
     const moduleByFileId = new Map(input.model.modules.map((module) => [module.fileId, module]));
     const resolveModule = createLocalModuleResolver(input.model.modules, input.project.root);
@@ -58,22 +60,13 @@ export class PolicyEngine {
   }
 }
 
-function reExports(model: ProjectModel): readonly ImportStatement[] {
-  return model.exports.flatMap((entry) =>
-    entry.source === undefined
-      ? []
-      : [
-          {
-            fileId: entry.fileId,
-            isDynamic: false,
-            isTypeOnly: entry.isTypeOnly,
-            line: entry.line,
-            source: entry.source,
-            specifiers: [entry.name],
-            type: entry.source.startsWith(".") ? "relative" : "package",
-          },
-        ],
-  );
+function legacyReExports(model: ProjectModel): readonly PolicyDependency[] {
+  const declarations = new Map<string, PolicyDependency>();
+  for (const { fileId, line, source } of model.exports) {
+    if (source === undefined) continue;
+    declarations.set(`${fileId}:${line}:${source}`, { fileId, line, source });
+  }
+  return [...declarations.values()];
 }
 
 function isViolation(target: string, policy: ArchitecturePolicy): boolean {
@@ -102,9 +95,11 @@ function createFinding(
   file: string,
   sourcePath: string,
   targetPath: string,
-  statement: ImportStatement,
+  statement: PolicyDependency,
 ): Finding {
   const description = `${sourcePath} imports ${targetPath}, which violates policy ${policy.id}.`;
+  const column = statement.column ?? 1;
+  const locationId = column === 1 ? `${statement.line}` : `${statement.line}:${column}`;
   return {
     category: "architecture",
     description,
@@ -114,9 +109,9 @@ function createFinding(
       { metric: "policyMode", value: policy.disallow === undefined ? "allow" : "disallow" },
     ],
     id: createHash("sha256")
-      .update(`architecture-policy:${policy.id}:${file}:${statement.line}:${targetPath}`)
+      .update(`architecture-policy:${policy.id}:${file}:${locationId}:${targetPath}`)
       .digest("hex"),
-    location: { column: 1, file, line: statement.line },
+    location: { column, file, line: statement.line },
     metadata: { policyDescription: policy.description, policyId: policy.id, targetPath },
     rationale: policy.description,
     recommendation: policy.recommendation,
@@ -130,6 +125,7 @@ function compareFindings(left: Finding, right: Finding): number {
   return (
     left.location.file.localeCompare(right.location.file) ||
     left.location.line - right.location.line ||
+    left.location.column - right.location.column ||
     left.id.localeCompare(right.id)
   );
 }

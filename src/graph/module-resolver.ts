@@ -1,7 +1,13 @@
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import * as ts from "typescript";
 
 import type { Module } from "../domain/index.js";
+
+interface ResolutionContext {
+  readonly cache: ts.ModuleResolutionCache;
+  readonly options: ts.CompilerOptions;
+  readonly packageRoot: string;
+}
 
 /** Resolves Arcovia's supported project-local import spellings to a parsed module. */
 export function resolveLocalModule(
@@ -22,16 +28,49 @@ export function createLocalModuleResolver(
   const absolute = (path: string) => resolve(root, path).replaceAll("\\", "/");
   const key = (path: string) => canonical(absolute(path));
   const moduleByPath = new Map(modules.map((module) => [key(module.path), module]));
-  const options = loadResolutionOptions(projectRoot === undefined ? undefined : root);
   const host: ts.ModuleResolutionHost = {
     fileExists: (path) =>
       moduleByPath.has(key(path)) || (projectRoot !== undefined && ts.sys.fileExists(path)),
     readFile: (path) => (projectRoot === undefined ? undefined : ts.sys.readFile(path)),
   };
-  const cache = ts.createModuleResolutionCache(root, canonical, options);
+  const defaultOptions = { moduleResolution: ts.ModuleResolutionKind.Bundler };
+  const defaultContext: ResolutionContext = {
+    cache: ts.createModuleResolutionCache(root, canonical, defaultOptions),
+    options: defaultOptions,
+    packageRoot: root,
+  };
+  const contexts = new Map<string, ResolutionContext>();
+
+  function contextFor(directory: string): ResolutionContext {
+    if (projectRoot === undefined) return defaultContext;
+    const pathFromRoot = relative(root, directory);
+    if (isAbsolute(pathFromRoot) || pathFromRoot === ".." || pathFromRoot.startsWith(`..${sep}`)) {
+      return defaultContext;
+    }
+    const directoryKey = key(directory);
+    const cached = contexts.get(directoryKey);
+    if (cached !== undefined) return cached;
+
+    const parent = pathFromRoot === "" ? defaultContext : contextFor(dirname(directory));
+    const options = loadResolutionOptions(directory);
+    const packageRoot = ts.sys.fileExists(join(directory, "package.json"))
+      ? directory
+      : parent.packageRoot;
+    const context =
+      options === undefined
+        ? { ...parent, packageRoot }
+        : {
+            cache: ts.createModuleResolutionCache(directory, canonical, options),
+            options,
+            packageRoot,
+          };
+    contexts.set(directoryKey, context);
+    return context;
+  }
 
   return (source, sourcePath, isDynamic = false) => {
     const containingFile = absolute(sourcePath);
+    const { cache, options, packageRoot } = contextFor(dirname(containingFile));
     const mode = isDynamic
       ? ts.ModuleKind.ESNext
       : ts.getImpliedNodeFormatForFile(
@@ -64,35 +103,35 @@ export function createLocalModuleResolver(
     }
     if (!source.startsWith("@/") || hasPathMapping(source, options.paths)) return undefined;
 
-    // Preserve Arcovia's conventional @/ alias for projects without a matching path mapping.
-    const alias = `src/${source.slice(2)}`;
-    const matches = modules.filter((module) => {
-      const path = module.path.replace(/\.(?:[cm]?[jt]sx?)$/u, "");
-      return path === alias || path.endsWith(`/${alias}`);
-    });
+    // The conventional alias is local to the importing package.
+    const aliasPath = source.slice(2);
+    if (aliasPath.split(/[\\/]/u).includes("..")) return undefined;
+    const fromParts = relative(root, dirname(containingFile)).split(sep);
+    const sourceDirectory = projectRoot === undefined ? fromParts.indexOf("src") : -1;
+    const aliasRoot =
+      sourceDirectory < 0 ? packageRoot : join(root, ...fromParts.slice(0, sourceDirectory));
+    const alias = key(join(aliasRoot, "src", aliasPath));
+    const matches = modules.filter(
+      (module) => key(module.path.replace(/\.(?:[cm]?[jt]sx?)$/u, "")) === alias,
+    );
     return matches.length === 1 ? matches[0] : undefined;
   };
 }
 
-function loadResolutionOptions(root: string | undefined): ts.CompilerOptions {
-  if (root !== undefined) {
-    const configPath = ["tsconfig.json", "jsconfig.json"]
-      .map((name) => join(root, name))
-      .find(ts.sys.fileExists);
-    if (configPath !== undefined) {
-      const config = ts.getParsedCommandLineOfConfigFile(
-        configPath,
-        {},
-        {
-          ...ts.sys,
-          onUnRecoverableConfigFileDiagnostic: () => undefined,
-          readDirectory: () => [],
-        },
-      );
-      if (config !== undefined) return config.options;
-    }
-  }
-  return { moduleResolution: ts.ModuleResolutionKind.Bundler };
+function loadResolutionOptions(directory: string): ts.CompilerOptions | undefined {
+  const configPath = ["tsconfig.json", "jsconfig.json"]
+    .map((name) => join(directory, name))
+    .find(ts.sys.fileExists);
+  if (configPath === undefined) return undefined;
+  return ts.getParsedCommandLineOfConfigFile(
+    configPath,
+    {},
+    {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: () => undefined,
+      readDirectory: () => [],
+    },
+  )?.options;
 }
 
 function hasPathMapping(source: string, paths: ts.CompilerOptions["paths"]): boolean {

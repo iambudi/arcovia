@@ -46,7 +46,7 @@ If a matching component imports a server module, Arcovia creates an `architectur
 | `disallow` | One mode | These local destinations may not be imported. |
 | `severity` | Yes | `info`, `warning`, or `error`. |
 | `recommendation` | No | Remediation text shown with violations. |
-| `enabled` | No | Set to `false` to disable an inherited policy. |
+| `enabled` | No | Boolean. Set to `false` to disable an inherited policy. |
 
 Use exactly one of `allow` or `disallow`.
 
@@ -92,7 +92,7 @@ Use exactly one of `allow` or `disallow`.
 
 ## Presets and overrides
 
-`extends` adds a policy baseline. A project policy with the same `id` replaces that preset policy; a new ID is added alongside it.
+`extends` adds a policy baseline. A project policy with the same `id` replaces that preset policy. A new ID is added alongside it. Each ID may appear only once in the project's `policies` array.
 
 To disable an inherited policy:
 
@@ -109,10 +109,12 @@ Without `.arcovia.json`, Arcovia runs its built-in rules but no policy preset. W
 
 Patterns match normalized, project-relative paths using forward slashes. Arcovia resolves local relative imports and supported aliases before evaluating a policy, so equivalent import spellings point to the same target.
 
-Static imports and re-exports are evaluated. External packages, unresolved imports, dynamic imports, and advanced aliases are outside this policy contract.
+In a workspace, Arcovia resolves aliases using the closest `tsconfig.json` or `jsconfig.json` to the importing file, up to the project root. If no configured mapping matches `@/`, the conventional alias looks under `src/` in the importing package. Policy patterns still use paths relative to the analyzed project root, such as `apps/web/src/server/**`.
+
+Static imports and re-exports are evaluated. Each violating statement produces one finding at its starting position, even when it re-exports several symbols. External packages, unresolved imports, and dynamic imports are outside this policy contract.
 
 Each violation contains the policy ID, source and resolved target paths, severity, and optional recommendation. Policy status is summarized in the CLI and HTML report.
 
 ## Invalid configuration
 
-Arcovia stops before analysis when configuration is invalid for example malformed JSON, duplicate IDs after merging, invalid severity values, empty pattern lists, or policies defining both `allow` and `disallow`.
+Arcovia stops before analysis if the configuration is invalid. Examples include malformed JSON, a `policies` value other than an array, an `enabled` value other than a boolean, duplicate IDs within the project's `policies` array, invalid severity values, empty pattern lists, and policies defining both `allow` and `disallow`.

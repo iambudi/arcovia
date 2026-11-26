@@ -4,7 +4,6 @@ import { posix } from "node:path";
 import {
   type ArchitectureGraph,
   EdgeType,
-  type ExportStatement,
   type GraphCycle,
   type GraphEdge,
   type GraphNode,
@@ -25,7 +24,7 @@ export class ArchitectureGraphBuilder {
     const moduleByFileId = new Map(model.modules.map((module) => [module.fileId, module]));
     const nodes = new Map(model.modules.map((module) => [module.id, createModuleNode(module)]));
     const edges = buildEdges(
-      [...model.imports, ...reExportDependencies(model.exports)],
+      [...model.imports, ...reExportDependencies(model)],
       moduleByFileId,
       createLocalModuleResolver(model.modules, projectRoot),
       nodes,
@@ -96,8 +95,8 @@ function buildEdges(
   return edges;
 }
 
-function reExportDependencies(exports: readonly ExportStatement[]): readonly ImportStatement[] {
-  return exports.flatMap((entry) =>
+function reExportDependencies(model: ProjectModel): readonly ImportStatement[] {
+  return (model.reExports ?? model.exports).flatMap((entry) =>
     entry.source === undefined
       ? []
       : [
@@ -107,7 +106,7 @@ function reExportDependencies(exports: readonly ExportStatement[]): readonly Imp
             isTypeOnly: entry.isTypeOnly,
             line: entry.line,
             source: entry.source,
-            specifiers: [entry.name],
+            specifiers: [],
             type: entry.source.startsWith(".") ? "relative" : "package",
           },
         ],

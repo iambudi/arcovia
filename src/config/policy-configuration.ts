@@ -11,7 +11,6 @@ import {
 
 interface PolicyFile {
   readonly extends?: readonly string[];
-  readonly policies?: readonly PolicyDefinition[];
   readonly policyScore?: Readonly<Partial<Record<Severity, number>>>;
 }
 
@@ -45,7 +44,7 @@ export function resolvePolicyConfiguration(value: unknown): PolicyConfiguration 
   assertKnownKeys(value, ["extends", "policies", "policyScore"]);
   const file = value as PolicyFile;
   const extensions = validateExtensions(file.extends);
-  const policies = validateDefinitions(file.policies ?? []);
+  const policies = validateDefinitions(value.policies);
   const presets = extensions.flatMap((extension) => {
     if (extension === "arcovia:recommended") return RECOMMENDED_POLICY_PRESET;
     throw invalid(`Unknown policy preset: ${extension}.`);
@@ -115,7 +114,8 @@ function toArchitecturePolicy(
   };
 }
 
-function validateDefinitions(value: readonly PolicyDefinition[]): readonly PolicyDefinition[] {
+function validateDefinitions(value: unknown): readonly PolicyDefinition[] {
+  if (value === undefined) return [];
   if (!Array.isArray(value)) throw invalid("policies must be an array.");
   const seen = new Set<string>();
   return value.map((policy): PolicyDefinition => {
@@ -133,6 +133,8 @@ function validateDefinitions(value: readonly PolicyDefinition[]): readonly Polic
       "recommendation",
       "severity",
     ]);
+    if (policy.enabled !== undefined && typeof policy.enabled !== "boolean")
+      throw invalid(`Policy ${policy.id} enabled must be a boolean.`);
     if (policy.enabled === false) return { id: policy.id, enabled: false };
     if (typeof policy.description !== "string" || policy.description.length === 0)
       throw invalid(`Policy ${policy.id} requires a description.`);

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -237,6 +237,88 @@ describe("ArchitectureGraphBuilder", () => {
       expect.objectContaining({ source: "app", target: "constant", isExternal: false }),
     );
     expect(graph.orphans).not.toContain("constant");
+  });
+
+  it("resolves matching aliases using each importing package's closest config", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-workspace-graph-"));
+    try {
+      const web = join(directory, "apps", "web");
+      const admin = join(directory, "apps", "admin");
+      await mkdir(web, { recursive: true });
+      await mkdir(admin, { recursive: true });
+      await writeFile(
+        join(directory, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { paths: { "@/*": ["./root/*"] } } }),
+      );
+      await writeFile(
+        join(web, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }),
+      );
+      await writeFile(
+        join(admin, "jsconfig.json"),
+        JSON.stringify({ compilerOptions: { paths: { "@/*": ["./lib/*"] } } }),
+      );
+      const graph = new ArchitectureGraphBuilder().build(
+        createModel(
+          [
+            createModule("web", "web-file", "apps/web/src/ui/page.ts"),
+            createModule("web-db", "web-db-file", "apps/web/src/db.ts"),
+            createModule("admin", "admin-file", "apps/admin/src/ui/page.js"),
+            createModule("admin-db", "admin-db-file", "apps/admin/lib/db.js"),
+            createModule("root-db", "root-db-file", "root/db.ts"),
+          ],
+          [createImport("web-file", "@/db"), createImport("admin-file", "@/db")],
+        ),
+        directory,
+      );
+      expect(graph.edges).toHaveLength(2);
+      expect(graph.edges).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ source: "web", target: "web-db", isExternal: false }),
+          expect.objectContaining({ source: "admin", target: "admin-db", isExternal: false }),
+        ]),
+      );
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("keeps conventional aliases inside the package even when a target exists elsewhere", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-workspace-fallback-"));
+    try {
+      for (const name of ["web", "admin"]) {
+        const packageRoot = join(directory, "apps", name);
+        await mkdir(packageRoot, { recursive: true });
+        await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name }));
+      }
+      const graph = new ArchitectureGraphBuilder().build(
+        createModel(
+          [
+            createModule("web", "web-file", "apps/web/src/ui/page.ts"),
+            createModule("web-db", "web-db-file", "apps/web/src/db.ts"),
+            createModule("admin", "admin-file", "apps/admin/src/ui/page.ts"),
+          ],
+          [
+            createImport("web-file", "@/db"),
+            createImport("admin-file", "@/db"),
+            createImport("admin-file", "@/../../web/src/db"),
+          ],
+        ),
+        directory,
+      );
+      expect(graph.edges).toHaveLength(3);
+      expect(graph.edges).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ source: "web", target: "web-db", isExternal: false }),
+          expect.objectContaining({ source: "admin", isExternal: true }),
+        ]),
+      );
+      expect(graph.edges.some((edge) => edge.source === "admin" && edge.target === "web-db")).toBe(
+        false,
+      );
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
   });
 
   it("provides adjacency-list traversal for dependencies, dependents, and paths", () => {

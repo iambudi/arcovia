@@ -170,6 +170,39 @@ describe("architecture policies", () => {
     expect(configuration.policies).toEqual([]);
   });
 
+  it("rejects null instead of treating it as an omitted policies array", () => {
+    expect(() => resolvePolicyConfiguration({ policies: null })).toThrow(
+      "policies must be an array",
+    );
+  });
+
+  it.each([null, "false", 0])("rejects non-boolean enabled value %j", (enabled) => {
+    expect(() =>
+      resolvePolicyConfiguration({
+        policies: [
+          {
+            id: "invalid-enabled",
+            description: "Invalid enabled flag",
+            from: ["src/components/**"],
+            disallow: ["src/server/**"],
+            severity: "error",
+            enabled,
+          },
+        ],
+      }),
+    ).toThrow("Policy invalid-enabled enabled must be a boolean.");
+  });
+
+  it("rejects duplicate IDs in the project's policy array", () => {
+    const disabled = { id: "no-server-imports", enabled: false };
+    expect(() =>
+      resolvePolicyConfiguration({
+        extends: ["arcovia:recommended"],
+        policies: [disabled, disabled],
+      }),
+    ).toThrow("Duplicate project policy ID: no-server-imports.");
+  });
+
   it("reports resolved local imports as one actionable finding per violating import", () => {
     const configuration = resolvePolicyConfiguration({
       policies: [
@@ -224,6 +257,30 @@ describe("architecture policies", () => {
     expect(
       new PolicyEngine().evaluate({ configuration, model: model("react"), project }).findings,
     ).toEqual([]);
+  });
+
+  it("groups legacy symbol-level re-exports on the same source line", () => {
+    const configuration = resolvePolicyConfiguration({ extends: ["arcovia:recommended"] });
+    const original = model();
+    const result = new PolicyEngine().evaluate({
+      configuration,
+      model: {
+        ...original,
+        imports: [],
+        exports: ["a", "b"].map((name) => ({
+          fileId: "button",
+          isAnonymous: false,
+          isDefault: false,
+          isTypeOnly: false,
+          line: 8,
+          name,
+          source: "../server/db",
+        })),
+      },
+      project,
+    });
+    expect(result.findings).toHaveLength(1);
+    expect(result.evaluations.find(({ id }) => id === "no-server-imports")?.violationCount).toBe(1);
   });
 
   it("rejects ambiguous policy modes", () => {

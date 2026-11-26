@@ -1,6 +1,11 @@
 export type { AnalysisReport } from "./analysis-report.js";
 export type { Component } from "./component.js";
-export type { Dependency, ExportStatement, ImportStatement } from "./dependency.js";
+export type {
+  Dependency,
+  ExportStatement,
+  ImportStatement,
+  ReExportStatement,
+} from "./dependency.js";
 export { DomainValidationError } from "./domain-validation-error.js";
 export type { Finding, FindingEvidence, FindingLocation, FindingMetadataValue } from "./finding.js";
 export { FrameworkType, PackageManager, WorkspaceType } from "./framework.js";

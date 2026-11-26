@@ -392,7 +392,10 @@ function deduplicateFindings(findings: readonly Finding[]): {
 } {
   const unique = new Map<string, Finding>();
   for (const finding of findings) {
-    const key = `${finding.ruleId}:${finding.location.file}:${finding.location.line}:${finding.description}`;
+    const { column, file, line } = finding.location;
+    const location =
+      finding.ruleId === "architecture-policy" ? `${file}:${line}:${column}` : `${file}:${line}`;
+    const key = `${finding.ruleId}:${location}:${finding.description}`;
     if (!unique.has(key)) unique.set(key, finding);
   }
   return { duplicatesIgnored: findings.length - unique.size, findings: [...unique.values()] };
