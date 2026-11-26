@@ -1,7 +1,7 @@
 import * as React from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { Severity } from "../src/domain/index.js";
+import { NodeType, Severity } from "../src/domain/index.js";
 import type {
   AnalysisJsonFile,
   AnalysisJsonFinding,
@@ -175,7 +175,7 @@ function content(node: unknown): string {
   return typeof node === "string" || typeof node === "number" ? String(node) : "";
 }
 
-function startReport() {
+function startReport(reportAnalysis = analysis) {
   const state: unknown[] = [];
   let cursor = 0;
   useState.mockImplementation((initial) => {
@@ -189,11 +189,13 @@ function startReport() {
     ];
   });
   const root = mountReport.mock.calls[0]?.[0];
-  if (!React.isValidElement(root)) throw new Error("The report did not mount.");
+  if (!React.isValidElement<{ analysis: AnalysisJsonFile }>(root))
+    throw new Error("The report did not mount.");
+  const report = React.cloneElement(root, { analysis: reportAnalysis });
 
   function current(): readonly Element[] {
     cursor = 0;
-    return elements(root);
+    return elements(report);
   }
   function button(label: string): Element {
     const match = current().find((node) => node.type === "button" && content(node) === label);
@@ -246,6 +248,12 @@ function startReport() {
     },
     hasPagination() {
       return current().some((node) => node.props["aria-label"] === "Findings pages");
+    },
+    graphMembers() {
+      const picker = current().find((node) => node.props.className === "module-picker");
+      return elements(picker)
+        .filter(({ type }) => type === "button")
+        .map(content);
     },
     text() {
       return current().flatMap((node) =>
@@ -312,5 +320,39 @@ describe("HTML findings explorer", () => {
     expect(report.filterValue("Category")).toBe("");
     expect(report.status()).toContain("255 matching signals");
     expect(report.titles().at(0)).toBe("Finding 255");
+  });
+});
+
+describe("HTML dependency graph", () => {
+  it("keeps every node in a dense group and sorts its inspector labels", () => {
+    const packages = Array.from({ length: 256 }, (_, index) => {
+      const name = `package-${String(index).padStart(3, "0")}`;
+      return { id: name, label: name, path: name, metadata: {}, type: NodeType.Package };
+    });
+    const report = startReport({
+      ...analysis,
+      graph: {
+        ...analysis.graph,
+        nodes: [
+          ...[...packages].reverse(),
+          { id: "app", label: "App", path: "src/ui/App.tsx", metadata: {}, type: NodeType.Module },
+          {
+            id: "missing",
+            label: "./missing",
+            path: "./missing",
+            metadata: {},
+            type: NodeType.Missing,
+          },
+        ],
+      },
+    });
+
+    report.click("Dependency graph");
+    report.click("External packages256 packages");
+    expect(report.graphMembers()).toEqual(packages.map(({ label }) => label));
+    report.click("src/ui1 modules");
+    expect(report.graphMembers()).toEqual(["App"]);
+    report.click("Unresolved imports1 modules");
+    expect(report.graphMembers()).toEqual(["./missing"]);
   });
 });

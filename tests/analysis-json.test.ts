@@ -391,6 +391,46 @@ describe("Analysis JSON", () => {
     expect(artifact.analysis.roadmap[0]).toMatchObject({ file: "src/App.tsx" });
   });
 
+  it("keeps every finding in a dense hotspot and uses the highest-severity recommendation", () => {
+    const report = createReport();
+    const [warning, critical] = report.findings;
+    if (warning === undefined || critical === undefined) throw new Error("Missing test findings.");
+    const sharedFile = warning.location.file;
+    const extraWarnings = Array.from({ length: 256 }, (_, index) => ({
+      ...warning,
+      id: `extra-warning-${index}`,
+      location: { ...warning.location, line: index + 10 },
+    }));
+
+    const artifact = createAnalysisJson(
+      {
+        ...report,
+        findings: [
+          warning,
+          critical,
+          ...extraWarnings,
+          {
+            ...critical,
+            id: "shared-critical",
+            location: { ...critical.location, file: sharedFile },
+          },
+        ],
+      },
+      options,
+    );
+
+    expect(artifact.analysis.hotspots).toMatchObject([
+      {
+        file: "src/Widget.tsx",
+        findingCount: 258,
+        priorityScore: 2670,
+        recommendation: critical.recommendation,
+        severityCounts: { critical: 1, error: 0, info: 0, warning: 257 },
+      },
+      { file: "src/App.tsx", findingCount: 1, priorityScore: 100 },
+    ]);
+  });
+
   it("applies a validated benchmark profile without fabricating a comparison", () => {
     const profile = parseAnalysisBenchmarkProfile({
       cohort: "Next.js production applications",

@@ -68,15 +68,17 @@ export class ProjectParser {
       return defaultCompilerOptions();
     }
 
-    const config = ts.readConfigFile(configPath, ts.sys.readFile);
-    if (config.error !== undefined || !isObject(config.config)) {
-      return defaultCompilerOptions();
-    }
-
-    return {
-      ...defaultCompilerOptions(),
-      ...ts.convertCompilerOptionsFromJson(config.config.compilerOptions, projectRoot).options,
-    };
+    const config = ts.getParsedCommandLineOfConfigFile(
+      configPath,
+      {},
+      {
+        ...ts.sys,
+        onUnRecoverableConfigFileDiagnostic: () => undefined,
+        // The scanner supplies the program roots.
+        readDirectory: () => [],
+      },
+    );
+    return { ...defaultCompilerOptions(), ...config?.options };
   }
 
   private parseSourceFile(
@@ -811,10 +813,6 @@ function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
 
 function isComponentName(name: string): boolean {
   return /^[A-Z]/u.test(name);
-}
-
-function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isParsableFile(file: ProjectFile): boolean {

@@ -410,7 +410,10 @@ function createHotspots(
 ): readonly AnalysisJsonHotspot[] {
   const grouped = new Map<string, AnalysisJsonFinding[]>();
   for (const finding of findings) {
-    grouped.set(finding.location.file, [...(grouped.get(finding.location.file) ?? []), finding]);
+    const file = finding.location.file;
+    const group = grouped.get(file);
+    if (group === undefined) grouped.set(file, [finding]);
+    else group.push(finding);
   }
   const severityWeight: Readonly<Record<AnalysisJsonFinding["severity"], number>> = {
     critical: 100,

@@ -733,19 +733,17 @@ function Graph({ analysis }: { readonly analysis: AnalysisJsonFile }) {
 }
 
 function createGraphGroups(nodes: readonly AnalysisGraphNode[]): readonly GraphGroup[] {
-  const groups = new Map<string, AnalysisGraphNode[]>();
+  const groups = new Map<string, Omit<GraphGroup, "nodes"> & { nodes: AnalysisGraphNode[] }>();
   for (const node of nodes) {
-    const group = groupForNode(node);
-    groups.set(group.id, [...(groups.get(group.id) ?? []), node]);
+    const descriptor = groupForNode(node);
+    const group = groups.get(descriptor.id);
+    if (group === undefined) groups.set(descriptor.id, { ...descriptor, nodes: [node] });
+    else group.nodes.push(node);
   }
-  return [...groups].map(([id, groupedNodes]) => {
-    const descriptor = groupForNode(groupedNodes[0] as AnalysisGraphNode);
-    return {
-      ...descriptor,
-      id,
-      nodes: groupedNodes.sort((left, right) => left.label.localeCompare(right.label)),
-    };
-  });
+  for (const group of groups.values()) {
+    group.nodes.sort((left, right) => left.label.localeCompare(right.label));
+  }
+  return [...groups.values()];
 }
 
 function groupForNode(node: AnalysisGraphNode): Omit<GraphGroup, "nodes"> {

@@ -35,6 +35,38 @@ async function createProject(files: Readonly<Record<string, string>>): Promise<s
 }
 
 describe("ProjectParser", () => {
+  it.each([
+    {
+      name: "inherited options",
+      overrides: {},
+      expected: ["src/other.ts", "src/selected.ts"],
+    },
+    {
+      name: "local override",
+      overrides: { allowJs: true },
+      expected: ["src/legacy.js", "src/other.ts", "src/selected.ts"],
+    },
+  ])("keeps scanner-selected roots with $name", async ({ overrides, expected }) => {
+    const projectPath = await createProject({
+      "package.json": '{"name":"inherited-config"}',
+      "tsconfig.json": JSON.stringify({
+        extends: "./configs/intermediate.json",
+        compilerOptions: overrides,
+        include: ["src/selected.ts"],
+      }),
+      "configs/intermediate.json": '{"extends":"./base.json"}',
+      "configs/base.json": '{"compilerOptions":{"allowJs":false}}',
+      "src/legacy.js": "export const legacy = true;",
+      "src/other.ts": "export const other = true;",
+      "src/selected.ts": "export const selected = true;",
+    });
+    const project = await new ProjectScanner().scan({ projectPath });
+    expect(project.files.map(({ relativePath }) => relativePath)).toContain("src/legacy.js");
+
+    const model = new ProjectParser().parse({ project });
+    expect(model.modules.map(({ path }) => path).sort()).toEqual(expected);
+  });
+
   it("extracts imports, exports, components, hooks, contexts, routes, and symbols in one model", async () => {
     const projectPath = await createProject({
       "package.json": '{"name":"react-example","dependencies":{"react":"19.0.0"}}',
