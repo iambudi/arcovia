@@ -115,12 +115,7 @@ export class ScoreEngine {
         contributors: createContributors(categories, maintenanceBurden, criticalRiskAdjustment),
         deductions,
         strengths: createStrengths(input, categories, deduplicated.findings),
-        summary: createScoreSummary(
-          input,
-          categories,
-          criticalRiskAdjustment,
-          deduplicated.findings,
-        ),
+        summary: createScoreSummary(input, categories, deduplicated.findings, overall, grade),
         weaknesses: categories
           .filter((category) => category.score < 75)
           .map((category) => `${category.category} needs attention.`),
@@ -128,7 +123,7 @@ export class ScoreEngine {
       categories,
       grade,
       metadata: {
-        confidence: createConfidence(input.model.parseErrors.length, input.metrics.totalFiles),
+        confidence: createConfidence(input.model, input.metrics.totalFiles),
         criticalFindings: deduplicated.findings.filter(
           (finding) => finding.severity === Severity.Critical,
         ).length,
@@ -195,10 +190,9 @@ function createStrengths(
   findings: readonly Finding[],
 ): readonly string[] {
   const strengths: string[] = [];
+  if (input.model.modules.length === 0) return strengths;
   if (input.graph.cycles.length === 0) {
-    strengths.push(
-      `No circular module dependencies across ${input.graph.statistics.nodes} modules.`,
-    );
+    strengths.push(`No circular dependencies across ${input.model.modules.length} parsed modules.`);
   }
   if (!findings.some((finding) => finding.severity === Severity.Critical)) {
     strengths.push("No critical architecture findings were detected.");
@@ -215,26 +209,35 @@ function createStrengths(
 function createScoreSummary(
   input: ScoreInput,
   categories: readonly CategoryScore[],
-  criticalRiskAdjustment: number,
   findings: readonly Finding[],
+  overall: number,
+  grade: ScoreGrade,
 ): string {
-  const lowestCategory = [...categories].sort(
-    (left, right) => left.score - right.score || left.category.localeCompare(right.category),
-  )[0];
+  const summary = `Architecture score ${overall}/100 (grade ${grade}).`;
+  const moduleCount = input.model.modules.length;
+  if (moduleCount === 0) return `${summary} No source modules were parsed.`;
+  const parsed = `${moduleCount} parsed ${moduleCount === 1 ? "module" : "modules"}`;
   if (findings.length === 0) {
-    return `The project has ${input.graph.statistics.nodes} modules with no architecture risks detected.`;
+    return `${summary} No architecture findings across ${parsed}.`;
   }
-  const cycleStatement =
-    input.graph.cycles.length === 0
-      ? "no dependency cycles"
-      : `${input.graph.cycles.length} dependency cycle(s)`;
-  const strongestCategory = [...categories].sort(
-    (left, right) => right.score - left.score || left.category.localeCompare(right.category),
-  )[0];
-  if (criticalRiskAdjustment > 0) {
-    return `The project has ${input.graph.statistics.nodes} modules and ${cycleStatement}; ${findings.filter((finding) => finding.severity === Severity.Critical).length} critical finding(s) need attention, primarily in ${lowestCategory?.category ?? "architecture"}.`;
-  }
-  return `The project demonstrates a strong overall architecture across ${input.graph.statistics.nodes} modules with ${cycleStatement}. Most opportunities are concentrated in ${lowestCategory?.category ?? "architecture"}, while ${strongestCategory?.category ?? "other areas"} remains healthy.`;
+  const lowestCategory = categories
+    .filter(({ penalty }) => penalty > 0)
+    .sort(
+      (left, right) => left.score - right.score || left.category.localeCompare(right.category),
+    )[0];
+  const critical = findings.filter((finding) => finding.severity === Severity.Critical).length;
+  const cycles = input.graph.cycles.length;
+  return [
+    summary,
+    `Analyzed ${parsed}.`,
+    ...(critical > 0
+      ? [`${critical} critical ${critical === 1 ? "finding needs" : "findings need"} attention.`]
+      : []),
+    ...(cycles > 0 ? [`Detected ${cycles} dependency ${cycles === 1 ? "cycle" : "cycles"}.`] : []),
+    ...(lowestCategory === undefined
+      ? []
+      : [`Lowest category score: ${lowestCategory.category} at ${lowestCategory.score}/100.`]),
+  ].join(" ");
 }
 
 function capitalize(value: string): string {
@@ -406,16 +409,32 @@ function sizeNormalization(totalFiles: number): number {
 }
 
 function createConfidence(
-  parseErrors: number,
+  model: ProjectModel,
   totalFiles: number,
-): { readonly reason: string; readonly value: number } {
-  const value = clamp(100 - parseErrors * 5, 0, 100);
+): ArchitectureScore["metadata"]["confidence"] {
+  const parsedFiles = new Set(model.modules.map(({ fileId }) => fileId));
+  const discovered = Math.max(totalFiles, parsedFiles.size);
+  if (discovered === 0) return { reason: "No source files were discovered.", value: 0 };
+  const invalidFiles = new Set(
+    model.parseErrors
+      .filter(({ fileId, severity }) => severity === "error" && parsedFiles.has(fileId))
+      .map(({ fileId }) => fileId),
+  );
+  const parsed = parsedFiles.size;
+  const invalid = invalidFiles.size;
+  if (parsed === discovered && invalid === 0) {
+    return {
+      reason: `Complete parser coverage across ${parsed} source ${parsed === 1 ? "file" : "files"}.`,
+      value: 100,
+    };
+  }
+  const coverage = `Parsed ${parsed} of ${discovered} source files.`;
   return {
     reason:
-      parseErrors === 0
-        ? `Complete parser coverage across ${totalFiles} files.`
-        : `${parseErrors} parser errors reduced confidence.`,
-    value,
+      invalid === 0
+        ? coverage
+        : `${coverage} ${invalid} ${invalid === 1 ? "file had" : "files had"} syntax errors.`,
+    value: Math.floor(((parsed - invalid) * 10_000) / discovered) / 100,
   };
 }
 

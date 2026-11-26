@@ -61,6 +61,7 @@ export interface ScoreBreakdown {
 /** Confidence in the completeness of an architecture score. */
 export interface ScoreConfidence {
   readonly reason: string;
+  /** Percentage of discovered source files parsed without syntax errors, from 0 to 100. */
   readonly value: number;
 }
 

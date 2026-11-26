@@ -2,7 +2,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   type AnalysisReport,
@@ -24,6 +26,9 @@ import {
   validateAnalysisJson,
   writeAnalysisJson,
 } from "../src/reporters/index.js";
+
+const mountReport = vi.hoisted(() => vi.fn<(element: React.ReactNode) => void>());
+vi.mock("react-dom/client", () => ({ createRoot: () => ({ render: mountReport }) }));
 
 const options = {
   cliVersion: "0.1.0",
@@ -348,5 +353,49 @@ describe("Analysis JSON", () => {
     expect(html).not.toContain("/workspace/src/App.tsx");
     expect(html).not.toContain("do-not-export");
     expect(html).not.toContain("process.env.NODE_ENV");
+  });
+
+  it("renders confidence as a percentage without multiplying the serialized percentage", async () => {
+    const report = createReport();
+    const confidence = { reason: "Complete parser coverage across 1 source file.", value: 100 };
+    const analysis = createAnalysisJson(
+      {
+        ...report,
+        score: { ...report.score, metadata: { ...report.score.metadata, confidence } },
+      },
+      options,
+    );
+    const entry = "../src/reporters/html/app/main.tsx";
+    vi.stubGlobal("window", { __ARCOVIA_ANALYSIS__: analysis });
+    vi.stubGlobal("document", { getElementById: () => ({}) });
+    vi.stubGlobal("React", React);
+    try {
+      await import(entry);
+      const element = mountReport.mock.calls[0]?.[0];
+      if (!React.isValidElement<{ analysis: typeof analysis }>(element)) {
+        throw new Error("Expected the report app to mount a React element.");
+      }
+      const html = renderToStaticMarkup(element);
+      expect(html).toContain("<dt>Confidence</dt><dd>100%");
+      expect(html).toContain(confidence.reason);
+      expect(html).not.toContain("10000%");
+
+      const partial = { reason: "Parsed 199 of 200 source files.", value: 99.5 };
+      const partialHtml = renderToStaticMarkup(
+        React.cloneElement(element, {
+          analysis: {
+            ...analysis,
+            score: {
+              ...analysis.score,
+              metadata: { ...analysis.score.metadata, confidence: partial },
+            },
+          },
+        }),
+      );
+      expect(partialHtml).toContain("<dt>Confidence</dt><dd>99.5%");
+      expect(partialHtml).toContain(partial.reason);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

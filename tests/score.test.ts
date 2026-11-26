@@ -59,6 +59,17 @@ const graph: ArchitectureGraph = {
   },
 };
 
+const parsedModule = {
+  dependencies: [],
+  exports: [],
+  fileId: "parsed-file",
+  functionCount: 0,
+  id: "parsed-module",
+  imports: [],
+  lineCount: 1,
+  path: "src/app.ts",
+};
+
 function createFinding(id: string, severity: Severity, ruleId = "rule"): Finding {
   return {
     category: "architecture",
@@ -96,7 +107,10 @@ function createInput(findings: readonly Finding[], totalFiles = 100): ScoreInput
 
 describe("ScoreEngine", () => {
   it("returns a perfect, high-confidence score when there are no findings", () => {
-    const score = new ScoreEngine().calculate(createInput([]));
+    const score = new ScoreEngine().calculate({
+      ...createInput([], 1),
+      model: { ...model, modules: [parsedModule] },
+    });
 
     expect(score.overall).toBe(100);
     expect(score.grade).toBe("A+");
@@ -104,6 +118,55 @@ describe("ScoreEngine", () => {
     expect(score.breakdown.deductions).toEqual([]);
     expect(score.breakdown.contributors).toEqual([]);
     expect(score.breakdown.strengths).toContain("No critical architecture findings were detected.");
+    expect(score.metadata.confidence.value).toBe(100);
+  });
+
+  it("uses parsed source coverage and counts syntax errors once per file", () => {
+    const modules = [
+      parsedModule,
+      { ...parsedModule, fileId: "invalid", id: "invalid-module", path: "src/invalid.ts" },
+    ];
+    const input = { ...createInput([], 4), model: { ...model, modules } };
+    const calculator = new ScoreEngine();
+    expect(calculator.calculate(input).metadata.confidence).toEqual({
+      reason: "Parsed 2 of 4 source files.",
+      value: 50,
+    });
+    const error = {
+      column: 1,
+      fileId: "invalid",
+      line: 1,
+      message: "Syntax error",
+      severity: "error" as const,
+    };
+    expect(
+      calculator.calculate({
+        ...input,
+        model: { ...input.model, parseErrors: [error, { ...error, line: 2 }] },
+      }).metadata.confidence,
+    ).toEqual({
+      reason: "Parsed 2 of 4 source files. 1 file had syntax errors.",
+      value: 25,
+    });
+  });
+
+  it("reports missing coverage and explains low grades without claiming strong architecture", () => {
+    const calculator = new ScoreEngine();
+    const empty = calculator.calculate(createInput([], 0));
+    expect(empty.metadata.confidence.value).toBe(0);
+    expect(empty.breakdown.summary).toContain("No source modules were parsed.");
+
+    const findings = Array.from({ length: 15 }, (_, index) =>
+      createFinding(`error-${index}`, Severity.Error, `error-rule-${index}`),
+    );
+    const score = calculator.calculate({
+      ...createInput(findings, 1),
+      model: { ...model, modules: [parsedModule] },
+    });
+    expect(score.grade).toBe("C");
+    expect(score.breakdown.summary).toContain(`${score.overall}/100 (grade C)`);
+    expect(score.breakdown.summary).toContain("Lowest category score: architecture");
+    expect(score.breakdown.summary).not.toMatch(/strong|healthy/u);
   });
 
   it("deduplicates findings and applies diminishing per-rule penalties", () => {

@@ -378,7 +378,11 @@ function Dashboard({
             <dt>Package manager</dt>
             <dd>{analysis.project.packageManager}</dd>
             <dt>Confidence</dt>
-            <dd>{Math.round(analysis.score.metadata.confidence.value * 100)}%</dd>
+            <dd>
+              {analysis.score.metadata.confidence.value}%
+              <br />
+              <small>{analysis.score.metadata.confidence.reason}</small>
+            </dd>
           </dl>
         </section>
       </section>
