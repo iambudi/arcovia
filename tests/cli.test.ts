@@ -338,6 +338,71 @@ describe("Arcovia CLI", () => {
     }
   });
 
+  it("distinguishes import kinds, skips pure barrels, and reports a structural dependency path", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-rule-signals-"));
+    try {
+      const files = {
+        "package.json": '{"name":"rule-signals"}',
+        ".arcovia.json":
+          '{"rules":{"god-module":{"maxScore":0},"deep-dependency-chain":{"maxDepth":1}}}',
+        "a.ts": 'import type { B } from "./b.js"; export type A = B;',
+        "b.ts": 'import type { C } from "./c.js"; export type B = C;',
+        "c.ts": "export type C = string;",
+        "leaf.ts": "export const leaf = 1;",
+        "barrel.ts": 'export { leaf } from "./leaf.js";',
+        "mixed.ts": 'export { leaf } from "./leaf.js"; export const local = 2;',
+        "side-effect.ts": 'export { leaf } from "./leaf.js"; import "setup";',
+        "type-and-value.ts":
+          'import type { Stats } from "node:fs"; import { stat } from "node:fs";',
+        "duplicates.ts": [
+          'import type { Stats } from "node:fs";',
+          'import type { Dirent } from "node:fs";',
+          'import { stat } from "node:fs";',
+          'import { readFile } from "node:fs";',
+        ].join("\n"),
+      };
+      for (const [file, content] of Object.entries(files)) {
+        await writeFile(join(directory, file), content);
+      }
+      const runtime = createDefaultDependencies();
+      const { dependencies, output } = createDependencies({
+        commandRunner: runtime.commandRunner,
+        currentDirectory: () => directory,
+        fileSystem: runtime.fileSystem,
+      });
+      expect(await run(["node", "arcovia", "analyze", "--json"], dependencies)).toBe(
+        ExitCode.Success,
+      );
+      const report = JSON.parse(
+        await readFile(join(directory, ".arcovia-report", "analysis.json"), "utf8"),
+      ) as AnalysisJsonFile;
+
+      const duplicates = report.findings.filter(({ ruleId }) => ruleId === "duplicate-imports");
+      expect(
+        duplicates.map(({ location, description }) => [location.file, location.line, description]),
+      ).toEqual([
+        ["duplicates.ts", 1, "The module has 2 type-only imports from node:fs."],
+        ["duplicates.ts", 3, "The module has 2 value imports from node:fs."],
+      ]);
+      const godModules = report.findings
+        .filter(({ ruleId }) => ruleId === "god-module")
+        .map(({ location }) => location.file);
+      expect(godModules).toContain("mixed.ts");
+      expect(godModules).toContain("side-effect.ts");
+      expect(godModules).not.toContain("barrel.ts");
+      const chain = report.findings.find(({ ruleId }) => ruleId === "deep-dependency-chain");
+      expect(chain?.description).toContain("structural dependency depth is 2");
+      expect(chain?.evidence).toContainEqual({
+        actual: "a.ts → b.ts → c.ts",
+        metric: "dependencyPath",
+        recommended: null,
+      });
+      expect(output.join("")).toContain("Path: a.ts → b.ts → c.ts");
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
   it("reports one policy violation per re-export declaration at its starting position", async () => {
     const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-policy-reexports-"));
     try {

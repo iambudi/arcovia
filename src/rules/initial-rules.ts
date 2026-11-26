@@ -6,6 +6,7 @@ import {
   type FindingEvidence,
   FrameworkType,
   type GraphNode,
+  type ImportStatement,
   Severity,
 } from "../domain/index.js";
 import { collectUsedExports } from "./export-usage.js";
@@ -59,24 +60,32 @@ export const INITIAL_RULES: readonly Rule[] = [
     Severity.Warning,
     (context, rule) => {
       const maxDepth = threshold(context, rule.id);
-      return context.graph.statistics.maxDepth > maxDepth
-        ? [
-            finding(
-              rule,
-              context,
-              undefined,
-              1,
-              "Dependency chain is too deep",
-              `The maximum dependency depth is ${context.graph.statistics.maxDepth}.`,
-              "Long chains increase coupling across layers.",
-              "Flatten the dependency hierarchy or extract an explicit boundary.",
-              [
-                evidence("maxDepth", context.graph.statistics.maxDepth),
-                evidence("threshold", maxDepth),
-              ],
-            ),
-          ]
-        : [];
+      const depth = context.graph.statistics.maxDepth;
+      if (depth <= maxDepth) return [];
+      const { nodes } = graphRuleIndex(context);
+      const path = context.graph.maxDepthPath
+        ?.map((members) => {
+          const paths = members.map((id) => nodes.get(id)?.path ?? id);
+          return paths.length === 1 ? paths[0] : `{${paths.sort().join(", ")}}`;
+        })
+        .join(" → ");
+      return [
+        finding(
+          rule,
+          context,
+          undefined,
+          1,
+          "Dependency chain is too deep",
+          `The maximum structural dependency depth is ${depth}, including type-only dependencies.`,
+          "Long chains increase coupling across layers.",
+          "Flatten the dependency hierarchy or extract an explicit boundary.",
+          [
+            evidence("maxDepth", depth),
+            evidence("threshold", maxDepth),
+            ...(path ? [evidence("dependencyPath", path)] : []),
+          ],
+        ),
+      ];
     },
   ),
   createRule(
@@ -85,22 +94,24 @@ export const INITIAL_RULES: readonly Rule[] = [
     "imports",
     Severity.Warning,
     (context, rule) => {
-      const grouped = new Map<string, number>();
+      const grouped = new Map<string, { first: ImportStatement; count: number }>();
       for (const entry of context.model.imports) {
-        const key = `${entry.fileId}:${entry.source}`;
-        grouped.set(key, (grouped.get(key) ?? 0) + 1);
+        const key = JSON.stringify([entry.fileId, entry.source, entry.isTypeOnly]);
+        const group = grouped.get(key);
+        if (group === undefined) grouped.set(key, { first: entry, count: 1 });
+        else group.count++;
       }
-      return [...grouped].flatMap(([key, count]) => {
+      return [...grouped.values()].flatMap(({ first, count }) => {
         if (count < 2) return [];
-        const [fileId, source] = key.split(":", 2);
+        const kind = first.isTypeOnly ? "type-only" : "value";
         return [
           finding(
             rule,
             context,
-            fileId,
-            1,
+            first.fileId,
+            first.line,
             "Duplicate import declarations",
-            `The module imports ${source ?? "the same target"} ${count} times.`,
+            `The module has ${count} ${kind} imports from ${first.source}.`,
             "Repeated import declarations obscure a module's dependencies.",
             "Merge imports from the same source into one declaration.",
             [evidence("importCount", count)],
@@ -281,6 +292,7 @@ export const INITIAL_RULES: readonly Rule[] = [
     const { incoming, outgoing, nodes } = graphRuleIndex(context);
     const maximum = threshold(context, rule.id);
     return context.model.modules.flatMap((module) => {
+      if (module.isReExportOnly) return [];
       const node = nodes.get(module.id);
       const fanOut = outgoing.get(module.id) ?? 0;
       const fanIn = incoming.get(module.id) ?? 0;

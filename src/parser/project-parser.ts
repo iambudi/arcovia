@@ -622,9 +622,21 @@ function createModule(
     functionCount: symbols.filter((symbol) => symbol.type === "function").length,
     id: createId(`${file.id}:module`),
     imports: imports.map((entry) => entry.source),
+    ...(exports.length > 0 &&
+    sourceFile.statements.every(
+      (statement) => ts.isEmptyStatement(statement) || isForwardingExport(statement),
+    )
+      ? { isReExportOnly: true }
+      : {}),
     lineCount: sourceFile.getLineAndCharacterOfPosition(sourceFile.end).line + 1,
     path: file.relativePath,
   };
+}
+
+function isForwardingExport(statement: ts.Statement): boolean {
+  if (!ts.isExportDeclaration(statement) || statement.moduleSpecifier === undefined) return false;
+  const clause = statement.exportClause;
+  return clause === undefined || !ts.isNamedExports(clause) || clause.elements.length > 0;
 }
 
 function createExportStatement(

@@ -44,6 +44,7 @@ export class ArchitectureGraphBuilder {
     // Structural metrics follow every edge. Cycle findings follow runtime edges.
     const hasTypeOnlyEdges = typeOnlyEdgeIds.size > 0;
     const walk = traceDependencies(adjacency, !hasTypeOnlyEdges);
+    const { maxDepth, maxDepthPath } = calculateDepthAndPath(adjacency, walk.finished);
     const cycles = hasTypeOnlyEdges
       ? traceDependencies(
           createAdjacency(
@@ -63,6 +64,7 @@ export class ArchitectureGraphBuilder {
     return {
       cycles,
       edges: immutableEdges,
+      maxDepthPath,
       nodes: immutableNodes,
       orphans,
       statistics: createStatistics(
@@ -71,7 +73,7 @@ export class ArchitectureGraphBuilder {
         cycles,
         orphans,
         adjacency,
-        walk.finished,
+        maxDepth,
       ),
     };
   }
@@ -274,7 +276,7 @@ function createStatistics(
   cycles: readonly GraphCycle[],
   orphans: readonly string[],
   adjacency: Adjacency,
-  finished: readonly string[],
+  maxDepth: number,
 ): GraphStatistics {
   const nodeCount = nodes.length;
   return {
@@ -283,7 +285,7 @@ function createStatistics(
     connectedComponents: countConnectedComponents(adjacency),
     cycles: cycles.length,
     edges: edges.length,
-    maxDepth: calculateMaxDepth(adjacency, finished),
+    maxDepth,
     nodes: nodeCount,
     orphans: orphans.length,
   };
@@ -315,7 +317,10 @@ function countConnectedComponents(adjacency: Adjacency): number {
   return components;
 }
 
-function calculateMaxDepth(adjacency: Adjacency, finished: readonly string[]): number {
+function calculateDepthAndPath(
+  adjacency: Adjacency,
+  finished: readonly string[],
+): { readonly maxDepth: number; readonly maxDepthPath: readonly (readonly string[])[] } {
   const componentByNode = new Map<string, number>();
   const components: string[][] = [];
   // A reverse walk in decreasing finish order groups mutually reachable nodes
@@ -338,21 +343,35 @@ function calculateMaxDepth(adjacency: Adjacency, finished: readonly string[]): n
 
   // Count edges between groups. Within a cycle there is no finite chain length.
   const depths = new Map<number, number>();
-  let maximum = 0;
+  const nextGroups = new Map<number, number>();
+  let maxDepth = 0;
+  let start: number | undefined;
   for (const [component, members] of [...components.entries()].reverse()) {
     let depth = 0;
     for (const node of members) {
       for (const child of adjacency.children.get(node) ?? []) {
         const target = componentByNode.get(child);
         if (target !== undefined && target !== component) {
-          depth = Math.max(depth, 1 + (depths.get(target) ?? 0));
+          const candidate = 1 + (depths.get(target) ?? 0);
+          if (candidate > depth) {
+            depth = candidate;
+            nextGroups.set(component, target);
+          }
         }
       }
     }
     depths.set(component, depth);
-    maximum = Math.max(maximum, depth);
+    if (depth > maxDepth) {
+      maxDepth = depth;
+      start = component;
+    }
   }
-  return maximum;
+  const maxDepthPath: (readonly string[])[] = [];
+  for (let current = start; current !== undefined; current = nextGroups.get(current)) {
+    const members = components[current];
+    if (members !== undefined) maxDepthPath.push(members);
+  }
+  return { maxDepth, maxDepthPath };
 }
 
 function validateGraph(nodes: readonly GraphNode[], edges: readonly GraphEdge[]): void {

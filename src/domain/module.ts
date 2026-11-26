@@ -5,6 +5,8 @@ export interface Module {
   readonly fileId: string;
   readonly id: string;
   readonly imports: readonly string[];
+  /** Whether this file contains only forwarding export declarations. */
+  readonly isReExportOnly?: boolean;
   readonly functionCount: number;
   readonly lineCount: number;
   readonly path: string;

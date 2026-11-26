@@ -168,6 +168,7 @@ describe("ArchitectureGraphBuilder", () => {
     const builder = new ArchitectureGraphBuilder();
     const chain = builder.build(createModel(modules, imports));
     expect(chain.statistics.maxDepth).toBe(length - 1);
+    expect(chain.maxDepthPath).toHaveLength(length);
     expect(chain.cycles).toEqual([]);
 
     const ring = builder.build(
@@ -197,6 +198,12 @@ describe("ArchitectureGraphBuilder", () => {
       const graph = builder.build(createModel(modules, imports));
       expect(graph.cycles).toHaveLength(2);
       expect(graph.statistics.maxDepth).toBe(2);
+      const labels = new Map(graph.nodes.map(({ id, path }) => [id, path]));
+      expect(graph.maxDepthPath?.map((group) => group.map((id) => labels.get(id)).sort())).toEqual([
+        ["src/a.ts", "src/b.ts"],
+        ["src/c.ts", "src/d.ts"],
+        ["src/e.ts"],
+      ]);
     }
   });
 

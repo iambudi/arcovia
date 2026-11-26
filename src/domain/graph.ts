@@ -67,6 +67,8 @@ export interface GraphStatistics {
 export interface ArchitectureGraph {
   readonly cycles: readonly GraphCycle[];
   readonly edges: readonly GraphEdge[];
+  /** Node IDs along the deepest structural path, grouped by strongly connected component. */
+  readonly maxDepthPath?: readonly (readonly string[])[];
   readonly nodes: readonly GraphNode[];
   readonly orphans: readonly string[];
   readonly statistics: GraphStatistics;

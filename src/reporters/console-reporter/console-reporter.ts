@@ -82,11 +82,15 @@ export class ConsoleReporter {
     const topPriorities =
       issues.length === 0
         ? ["No critical, error, or warning findings."]
-        : issues.flatMap((finding, index) => [
-            `• ${actionableFindingTitle(finding.title)}`,
-            `  ↳ ${finding.location.file}`,
-            ...(index === issues.length - 1 ? [] : [""]),
-          ]);
+        : issues.flatMap((finding, index) => {
+            const path = finding.evidence.find(({ metric }) => metric === "dependencyPath")?.value;
+            return [
+              `• ${actionableFindingTitle(finding.title)}`,
+              `  ↳ ${finding.location.file}`,
+              ...(typeof path === "string" ? [`    Path: ${path}`] : []),
+              ...(index === issues.length - 1 ? [] : [""]),
+            ];
+          });
     const reports = [
       ...(options.htmlReportPath === undefined ? [] : [`Report         ${options.htmlReportPath}`]),
       ...(options.htmlReportPath === undefined
