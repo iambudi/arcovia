@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 
-import { type Finding, type FindingEvidence, FrameworkType, Severity } from "../domain/index.js";
+import {
+  type Finding,
+  type FindingEvidence,
+  FrameworkType,
+  type GraphNode,
+  Severity,
+} from "../domain/index.js";
 import { collectUsedExports } from "./export-usage.js";
 
 import type { Rule, RuleContext } from "./rule.js";
@@ -270,14 +276,15 @@ export const INITIAL_RULES: readonly Rule[] = [
           : [],
       ),
   ),
-  createRule("god-module", "God module", "architecture", Severity.Warning, (context, rule) =>
-    context.model.modules.flatMap((module) => {
-      const node = context.graph.nodes.find((candidate) => candidate.id === module.id);
-      const fanOut = context.graph.edges.filter((edge) => edge.source === module.id).length;
-      const fanIn = context.graph.edges.filter((edge) => edge.target === module.id).length;
+  createRule("god-module", "God module", "architecture", Severity.Warning, (context, rule) => {
+    const { incoming, outgoing, nodes } = graphRuleIndex(context);
+    const maximum = threshold(context, rule.id, "maxScore", 50);
+    return context.model.modules.flatMap((module) => {
+      const node = nodes.get(module.id);
+      const fanOut = outgoing.get(module.id) ?? 0;
+      const fanIn = incoming.get(module.id) ?? 0;
       const score =
         module.imports.length + module.exports.length + module.lineCount / 25 + fanIn + fanOut;
-      const maximum = threshold(context, rule.id, "maxScore", 50);
       return score > maximum
         ? [
             finding(
@@ -293,8 +300,8 @@ export const INITIAL_RULES: readonly Rule[] = [
             ),
           ]
         : [];
-    }),
-  ),
+    });
+  }),
   createRule("orphan-module", "Orphan module", "architecture", Severity.Warning, (context, rule) =>
     context.graph.orphans.flatMap((id) => {
       const node = context.graph.nodes.find((candidate) => candidate.id === id);
@@ -503,6 +510,36 @@ function threshold(context: RuleContext, id: string, name: string, fallback: num
     ? setting[name]
     : fallback;
 }
+
+interface GraphRuleIndex {
+  readonly incoming: ReadonlyMap<string, number>;
+  readonly outgoing: ReadonlyMap<string, number>;
+  readonly nodes: ReadonlyMap<string, GraphNode>;
+}
+
+const graphRuleIndices = new WeakMap<RuleContext, GraphRuleIndex>();
+
+/** Indexes the immutable graph once per rule context. */
+function graphRuleIndex(context: RuleContext): GraphRuleIndex {
+  const cached = graphRuleIndices.get(context);
+  if (cached !== undefined) return cached;
+
+  const { graph } = context;
+  const incoming = new Map<string, number>();
+  const outgoing = new Map<string, number>();
+  for (const { source, target } of graph.edges) {
+    outgoing.set(source, (outgoing.get(source) ?? 0) + 1);
+    incoming.set(target, (incoming.get(target) ?? 0) + 1);
+  }
+  const index = {
+    incoming,
+    outgoing,
+    nodes: new Map(graph.nodes.map((node) => [node.id, node])),
+  };
+  graphRuleIndices.set(context, index);
+  return index;
+}
+
 function fanRule(
   context: RuleContext,
   rule: Rule,
@@ -512,8 +549,10 @@ function fanRule(
   recommendation: string,
 ): readonly Finding[] {
   const maximum = threshold(context, rule.id, "maxDependencies", fallback);
+  const { incoming, outgoing } = graphRuleIndex(context);
+  const counts = direction === "source" ? outgoing : incoming;
   return context.graph.nodes.flatMap((node) => {
-    const count = context.graph.edges.filter((edge) => edge[direction] === node.id).length;
+    const count = counts.get(node.id) ?? 0;
     return node.type === "module" && count > maximum
       ? [
           finding(

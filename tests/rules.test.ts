@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   type ArchitectureGraph,
+  EdgeType,
   type Finding,
   FrameworkType,
   NodeType,
@@ -145,6 +146,93 @@ describe("RuleEngine", () => {
     expect(INITIAL_RULES.map((rule) => rule.id)).toContain("large-component");
     expect(INITIAL_RULES.map((rule) => rule.id)).toContain("high-fan-out");
     expect(INITIAL_RULES.map((rule) => rule.id)).not.toContain("duplicate-component-name");
+  });
+
+  it("counts graph degrees once across the god-module and both fan rules", async () => {
+    let edgeReads = 0;
+    let endpointReads = 0;
+    const edges = [
+      ["self", "hub", "hub"],
+      ["dependency", "leaf", "hub"],
+      ["external", "hub", "package"],
+      ["broken", "hub", "missing"],
+    ].map(([id = "", source = "", target = ""]) => ({
+      id,
+      isBroken: id === "broken",
+      isDynamic: false,
+      isExternal: id === "external",
+      get source() {
+        endpointReads++;
+        return source;
+      },
+      get target() {
+        endpointReads++;
+        return target;
+      },
+      type: EdgeType.Import,
+    }));
+    const context = createContext({
+      configuration: {
+        rules: {
+          "god-module": { maxScore: 8 },
+          "high-fan-in": { maxDependencies: 1 },
+          "high-fan-out": { maxDependencies: 1 },
+        },
+      },
+      graph: {
+        ...graph,
+        get edges() {
+          edgeReads++;
+          return edges;
+        },
+        nodes: [
+          {
+            id: "hub",
+            label: "hub",
+            path: "src/hub.ts",
+            type: NodeType.Module,
+            metadata: { fileId: "hub-file" },
+          },
+          { id: "leaf", label: "leaf", path: "src/leaf.ts", type: NodeType.Module, metadata: {} },
+          { id: "package", label: "pkg", path: "pkg", type: NodeType.Package, metadata: {} },
+          {
+            id: "missing",
+            label: "missing",
+            path: "./missing",
+            type: NodeType.Missing,
+            metadata: {},
+          },
+        ],
+      },
+      model: {
+        ...model,
+        modules: [
+          {
+            dependencies: [],
+            exports: ["work"],
+            fileId: "hub-file",
+            functionCount: 1,
+            id: "hub",
+            imports: ["pkg", "./other"],
+            lineCount: 25,
+            path: "fallback/hub.ts",
+          },
+        ],
+      },
+      project: { ...project, files: [createProjectFile("hub-file", "src/hub.ts")] },
+    });
+    const rules = INITIAL_RULES.filter(
+      ({ id }) => id === "god-module" || id.startsWith("high-fan-"),
+    );
+    const findings = (await Promise.all(rules.map((rule) => rule.execute(context)))).flat();
+
+    expect(edgeReads).toBe(1);
+    expect(endpointReads).toBe(edges.length * 2);
+    expect(findings.map(({ ruleId, description }) => [ruleId, description])).toEqual([
+      ["god-module", "src/hub.ts has combined complexity score 9."],
+      ["high-fan-out", "src/hub.ts has 3 outgoing dependencies."],
+      ["high-fan-in", "src/hub.ts has 2 incoming dependencies."],
+    ]);
   });
 
   it("emits evidence-based circular dependency findings", async () => {

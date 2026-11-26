@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { resolvePolicyConfiguration } from "../src/config/index.js";
+import { AnalysisBuilder, CoreEngine } from "../src/core/index.js";
 import {
   FrameworkType,
   PackageManager,
@@ -9,7 +10,10 @@ import {
   Severity,
   WorkspaceType,
 } from "../src/domain/index.js";
+import { ArchitectureGraphBuilder } from "../src/graph/index.js";
+import type { DependencyResolution } from "../src/graph/module-resolver.js";
 import { PolicyEngine } from "../src/policies/index.js";
+import { ScoreEngine } from "../src/score/index.js";
 
 const project: Project = {
   files: [
@@ -234,6 +238,56 @@ describe("architecture policies", () => {
           policyId: "no-server-imports",
           targetPath: "src/server/db.ts",
         }),
+      }),
+    ]);
+  });
+
+  it("reuses the graph's scoped dependency result when evaluating a policy", async () => {
+    const graphBuilder = new ArchitectureGraphBuilder();
+    const policyEngine = new PolicyEngine();
+    let graphResolution: DependencyResolution | undefined;
+    const engine = new CoreEngine({
+      analysisBuilder: new AnalysisBuilder({ version: "1.0.0" }),
+      graphBuilder: {
+        build(parsed, root, resolveDependency) {
+          if (resolveDependency === undefined) throw new Error("Missing analysis resolver.");
+          return graphBuilder.build(parsed, root, (...request) => {
+            graphResolution = resolveDependency(...request);
+            return graphResolution;
+          });
+        },
+      },
+      parser: { parse: () => model("@/server/db") },
+      policyEngine: {
+        evaluate(input) {
+          expect(graphResolution?.module?.id).toBe("db");
+          const resolveDependency = vi.fn(input.resolveDependency);
+          const result = policyEngine.evaluate({ ...input, resolveDependency });
+          expect(resolveDependency).toHaveBeenCalledExactlyOnceWith(
+            "@/server/db",
+            "src/components/Button.tsx",
+          );
+          expect(resolveDependency.mock.results[0]?.value).toBe(graphResolution);
+          return result;
+        },
+      },
+      ruleConfiguration: { rules: {} },
+      ruleEngine: { execute: async () => [] },
+      scanner: { scan: async () => project },
+      scoreEngine: new ScoreEngine(),
+    });
+    const { report } = await engine.analyze({
+      policyConfiguration: resolvePolicyConfiguration({ extends: ["arcovia:recommended"] }),
+      projectPath: project.root,
+    });
+
+    expect(report.graph.edges).toEqual([
+      expect.objectContaining({ source: "button", target: "db" }),
+    ]);
+    expect(report.findings).toEqual([
+      expect.objectContaining({
+        ruleId: "architecture-policy",
+        metadata: expect.objectContaining({ targetPath: "src/server/db.ts" }),
       }),
     ]);
   });

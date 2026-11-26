@@ -8,6 +8,7 @@ import type {
   Project,
   ProjectModel,
 } from "../domain/index.js";
+import { createDependencyResolver, type DependencyResolver } from "../graph/module-resolver.js";
 import type { PolicyConfiguration } from "../policies/index.js";
 import type { RuleConfiguration } from "../rules/index.js";
 import type { ScoreConfiguration } from "../score/index.js";
@@ -21,7 +22,13 @@ import { AnalysisAbortedError, PipelineError } from "./engine-errors.js";
 /** Dependency ports owned by the existing analysis stages. */
 export interface CoreEngineDependencies {
   readonly analysisBuilder: Pick<AnalysisBuilder, "build">;
-  readonly graphBuilder: { build(model: ProjectModel, projectRoot: string): ArchitectureGraph };
+  readonly graphBuilder: {
+    build(
+      model: ProjectModel,
+      projectRoot: string,
+      resolveDependency?: DependencyResolver,
+    ): ArchitectureGraph;
+  };
   readonly loadPolicyConfiguration?: (projectRoot: string) => Promise<PolicyConfiguration>;
   readonly ruleConfiguration: RuleConfiguration;
   readonly ruleEngine: {
@@ -52,6 +59,7 @@ export interface CoreEngineDependencies {
       readonly configuration: PolicyConfiguration;
       readonly model: ProjectModel;
       readonly project: Project;
+      readonly resolveDependency?: DependencyResolver;
     }): {
       readonly evaluations: readonly PolicyEvaluation[];
       readonly findings: readonly Finding[];
@@ -92,13 +100,19 @@ export class CoreEngine {
     const model = await this.stage("parse", "Parsing project", options, logger, timings, () =>
       this.dependencies.parser.parse({ project }),
     );
-    const graph = await this.stage(
+    const { graph, resolveDependency } = await this.stage(
       "graph",
       "Building architecture graph",
       options,
       logger,
       timings,
-      () => this.dependencies.graphBuilder.build(model, project.root),
+      () => {
+        const resolveDependency = createDependencyResolver(model.modules, project.root);
+        return {
+          graph: this.dependencies.graphBuilder.build(model, project.root, resolveDependency),
+          resolveDependency,
+        };
+      },
     );
     const builtInFindings = await this.stage(
       "rules",
@@ -122,6 +136,7 @@ export class CoreEngine {
             configuration: policyConfiguration,
             model,
             project,
+            resolveDependency,
           });
     const findings = Object.freeze([...builtInFindings, ...policyResult.findings]);
     const metrics = createMetrics(project, model, graph);

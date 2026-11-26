@@ -15,18 +15,26 @@ import {
 } from "../domain/index.js";
 
 import { GraphValidationError } from "./graph-validation-error.js";
-import { createDependencyResolver, type DependencyResolution } from "./module-resolver.js";
+import {
+  createDependencyResolver,
+  type DependencyResolution,
+  type DependencyResolver,
+} from "./module-resolver.js";
 
 /** Builds the serializable import layer of Arcovia's architecture graph. */
 export class ArchitectureGraphBuilder {
   /** Builds and validates a graph from a parsed project model. */
-  public build(model: ProjectModel, projectRoot?: string): ArchitectureGraph {
+  public build(
+    model: ProjectModel,
+    projectRoot?: string,
+    resolveDependency = createDependencyResolver(model.modules, projectRoot),
+  ): ArchitectureGraph {
     const moduleByFileId = new Map(model.modules.map((module) => [module.fileId, module]));
     const nodes = new Map(model.modules.map((module) => [module.id, createModuleNode(module)]));
     const edges = buildEdges(
       [...model.imports, ...reExportDependencies(model)],
       moduleByFileId,
-      createDependencyResolver(model.modules, projectRoot),
+      resolveDependency,
       nodes,
     );
     const immutableNodes = [...nodes.values()].sort(sortById);
@@ -74,7 +82,7 @@ interface ResolvedTarget {
 function buildEdges(
   imports: readonly ImportStatement[],
   moduleByFileId: ReadonlyMap<string, Module>,
-  resolveModule: ReturnType<typeof createDependencyResolver>,
+  resolveModule: DependencyResolver,
   nodes: Map<string, GraphNode>,
 ): Map<string, GraphEdge> {
   const edges = new Map<string, GraphEdge>();

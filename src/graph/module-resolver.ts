@@ -14,6 +14,12 @@ export interface DependencyResolution {
   readonly module?: Module;
 }
 
+export type DependencyResolver = (
+  source: string,
+  sourcePath: string,
+  isDynamic?: boolean,
+) => DependencyResolution;
+
 /** Resolves Arcovia's supported project-local import spellings to a parsed module. */
 export function resolveLocalModule(
   source: string,
@@ -35,7 +41,7 @@ export function createLocalModuleResolver(
 export function createDependencyResolver(
   modules: readonly Module[],
   projectRoot?: string,
-): (source: string, sourcePath: string, isDynamic?: boolean) => DependencyResolution {
+): DependencyResolver {
   const root = resolve(projectRoot ?? ".");
   const canonical = (path: string) =>
     ts.sys.useCaseSensitiveFileNames ? path : path.toLowerCase();
@@ -54,6 +60,7 @@ export function createDependencyResolver(
     packageRoot: root,
   };
   const contexts = new Map<string, ResolutionContext>();
+  const resolutions = new Map<string, DependencyResolution>();
 
   function contextFor(directory: string): ResolutionContext {
     if (projectRoot === undefined) return defaultContext;
@@ -82,8 +89,11 @@ export function createDependencyResolver(
     return context;
   }
 
-  return (source, sourcePath, isDynamic = false) => {
-    const containingFile = absolute(sourcePath);
+  function resolveDependency(
+    source: string,
+    containingFile: string,
+    isDynamic: boolean,
+  ): DependencyResolution {
     const { cache, options, packageRoot } = contextFor(dirname(containingFile));
     const mode = isDynamic
       ? ts.ModuleKind.ESNext
@@ -133,6 +143,16 @@ export function createDependencyResolver(
     );
     const module = matches.length === 1 ? matches[0] : undefined;
     return module === undefined ? { isLocal } : { isLocal, module };
+  }
+
+  return (source, sourcePath, isDynamic = false) => {
+    const containingFile = absolute(sourcePath);
+    const request = JSON.stringify([canonical(containingFile), source, isDynamic]);
+    const existing = resolutions.get(request);
+    if (existing !== undefined) return existing;
+    const resolution = resolveDependency(source, containingFile, isDynamic);
+    resolutions.set(request, resolution);
+    return resolution;
   };
 }
 

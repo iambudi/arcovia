@@ -11,6 +11,7 @@ import type {
   ProjectModel,
 } from "../src/domain/index.js";
 import { ArchitectureGraphBuilder, GraphTraversal } from "../src/graph/index.js";
+import { createDependencyResolver } from "../src/graph/module-resolver.js";
 
 function createModule(id: string, fileId: string, path: string): Module {
   return {
@@ -68,6 +69,18 @@ function createModel(
 }
 
 describe("ArchitectureGraphBuilder", () => {
+  it("keeps unresolved lookups cached separately for static and dynamic imports", () => {
+    const resolve = createDependencyResolver([]);
+    const staticResult = resolve("./missing", "src/entry.ts");
+    const dynamicResult = resolve("./missing", "src/entry.ts", true);
+
+    expect(staticResult).toMatchObject({ isLocal: true });
+    expect(dynamicResult).toMatchObject({ isLocal: true });
+    expect(resolve("./missing", "src/./entry.ts", false)).toBe(staticResult);
+    expect(resolve("./missing", "src/entry.ts", true)).toBe(dynamicResult);
+    expect(staticResult).not.toBe(dynamicResult);
+  });
+
   it("builds local, external, dynamic, and broken import edges deterministically", () => {
     const model = createModel(
       [
