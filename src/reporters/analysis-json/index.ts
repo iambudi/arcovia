@@ -14,6 +14,7 @@ export type {
   AnalysisJsonProject,
   AnalysisJsonRemediationAction,
   AnalysisJsonSummary,
+  StoredAnalysisJsonFile,
 } from "./analysis-json.js";
 export {
   ANALYSIS_JSON_SCHEMA,

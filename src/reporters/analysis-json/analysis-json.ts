@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { isAbsolute, relative } from "node:path";
+import { isAbsolute, posix, relative, win32 } from "node:path";
 import type {
   AnalysisReport,
   ArchitectureScore,
@@ -14,10 +14,17 @@ import type {
   PolicyEvaluation,
 } from "../../domain/index.js";
 import { Severity } from "../../domain/index.js";
+import {
+  ANALYSIS_JSON_SCHEMA_URL,
+  ANALYSIS_JSON_VERSION,
+  validateAnalysisJsonStructure,
+} from "./analysis-json-schema.js";
 
-/** Current public schema identity for the Arcovia Analysis Format. */
-export const ANALYSIS_JSON_SCHEMA_URL = "https://schema.arcovia.dev/analysis/v1";
-export const ANALYSIS_JSON_VERSION = "1.0.0";
+export {
+  ANALYSIS_JSON_SCHEMA,
+  ANALYSIS_JSON_SCHEMA_URL,
+  ANALYSIS_JSON_VERSION,
+} from "./analysis-json-schema.js";
 
 const SEVERITY_ORDER: Readonly<Record<Finding["severity"], number>> = {
   critical: 0,
@@ -180,7 +187,7 @@ export interface AnalysisJsonPolicyConfiguration {
   readonly source: PolicyConfigurationState["source"];
 }
 
-/** Public, versioned analysis artifact. The property order is part of its diff-friendly contract. */
+/** Public, versioned analysis artifact emitted by the current serializer. */
 export interface AnalysisJsonFile {
   readonly metadata: AnalysisJsonMetadata;
   readonly project: AnalysisJsonProject;
@@ -203,6 +210,23 @@ export interface AnalysisJsonFile {
     readonly weaknesses: readonly string[];
   };
 }
+
+type AnalysisDetails = AnalysisJsonFile["analysis"];
+type ScoreBreakdown = ArchitectureScore["breakdown"];
+type ScoreDeduction = ScoreBreakdown["deductions"][number];
+
+/** Historical v1 artifacts can omit fields added by later Arcovia releases. */
+export type StoredAnalysisJsonFile = Omit<AnalysisJsonFile, "analysis" | "score"> & {
+  readonly analysis: Partial<AnalysisDetails> &
+    Pick<AnalysisDetails, "risks" | "strengths" | "weaknesses">;
+  readonly score: Omit<ArchitectureScore, "breakdown"> & {
+    readonly breakdown: Partial<Omit<ScoreBreakdown, "deductions">> &
+      Pick<ScoreBreakdown, "strengths" | "weaknesses"> & {
+        readonly deductions: readonly (Omit<ScoreDeduction, "weight"> &
+          Partial<Pick<ScoreDeduction, "weight">>)[];
+      };
+  };
+};
 
 export interface AnalysisJsonOptions {
   readonly benchmark?: AnalysisBenchmarkProfile;
@@ -638,82 +662,33 @@ export function createAnalysisJson(
   };
 }
 
-/** JSON Schema published with the v1 analysis artifact. */
-export const ANALYSIS_JSON_SCHEMA = {
-  $id: ANALYSIS_JSON_SCHEMA_URL,
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  additionalProperties: false,
-  properties: {
-    analysis: { type: "object" },
-    findings: { items: { type: "object" }, type: "array" },
-    graph: { type: "object" },
-    metadata: { type: "object" },
-    metrics: { type: "object" },
-    project: { type: "object" },
-    score: { type: "object" },
-    summary: { type: "object" },
-  },
-  required: ["metadata", "project", "summary", "metrics", "score", "findings", "graph", "analysis"],
-  type: "object",
-} as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+function isAbsoluteOnSupportedPlatform(path: string): boolean {
+  return posix.isAbsolute(path) || win32.isAbsolute(path);
 }
 
-function containsUnsafeMetadata(value: unknown): boolean {
-  if (typeof value === "string") return isAbsolute(value);
+function containsUnsafeMetadata(value: JsonValue): boolean {
+  if (typeof value === "string") return isAbsoluteOnSupportedPlatform(value);
   if (Array.isArray(value)) return value.some(containsUnsafeMetadata);
-  if (isRecord(value)) {
+  if (value !== null && typeof value === "object") {
     return Object.entries(value).some(
       ([key, item]) => SENSITIVE_KEY.test(key) || containsUnsafeMetadata(item),
     );
   }
-  return typeof value === "number" && !Number.isFinite(value);
+  return false;
 }
 
 /** Validates the invariants that make an unknown value a safe, v1 AAF artifact. */
-export function validateAnalysisJson(value: unknown): asserts value is AnalysisJsonFile {
-  if (
-    !isRecord(value) ||
-    Object.keys(value).join(",") !==
-      "metadata,project,summary,metrics,score,findings,graph,analysis"
-  ) {
-    throw new TypeError(
-      "Analysis JSON must contain the eight v1 sections in their canonical order.",
-    );
-  }
-  if (
-    !isRecord(value.metadata) ||
-    value.metadata.schema !== ANALYSIS_JSON_SCHEMA_URL ||
-    value.metadata.version !== ANALYSIS_JSON_VERSION
-  ) {
-    throw new TypeError("Analysis JSON metadata must identify the supported v1 schema.");
-  }
-  if (!Array.isArray(value.findings) || !isRecord(value.project) || value.project.root !== ".") {
-    throw new TypeError("Analysis JSON must contain findings and a relative project root.");
-  }
-  const findingsContainUnsafeMetadata = value.findings.some(
-    (finding) => isRecord(finding) && containsUnsafeMetadata(finding.metadata),
+export function validateAnalysisJson(value: unknown): asserts value is StoredAnalysisJsonFile {
+  validateAnalysisJsonStructure(value);
+  const unsafeFindings = value.findings.some(
+    ({ location, metadata }) =>
+      isAbsoluteOnSupportedPlatform(location.file) || containsUnsafeMetadata(metadata),
   );
-  const graphContainsUnsafeMetadata =
-    isRecord(value.graph) &&
-    Array.isArray(value.graph.nodes) &&
-    value.graph.nodes.some((node) => isRecord(node) && containsUnsafeMetadata(node.metadata));
-  const pathsAreUnsafe =
-    value.findings.some(
-      (finding) =>
-        isRecord(finding) &&
-        isRecord(finding.location) &&
-        isAbsolute(String(finding.location.file)),
-    ) ||
-    (isRecord(value.graph) &&
-      Array.isArray(value.graph.nodes) &&
-      value.graph.nodes.some((node) => isRecord(node) && isAbsolute(String(node.path))));
-  if (findingsContainUnsafeMetadata || graphContainsUnsafeMetadata || pathsAreUnsafe) {
-    throw new TypeError(
-      "Analysis JSON must not contain absolute paths, non-finite values, or sensitive metadata.",
-    );
+  const unsafeNodes = value.graph.nodes.some(
+    ({ path, metadata }) => isAbsoluteOnSupportedPlatform(path) || containsUnsafeMetadata(metadata),
+  );
+  if (unsafeFindings || unsafeNodes) {
+    throw new TypeError("Analysis JSON must not contain absolute paths or sensitive metadata.");
   }
 }
 
@@ -733,7 +708,5 @@ export async function writeAnalysisJson(
   report: AnalysisReport,
   options: AnalysisJsonOptions,
 ): Promise<void> {
-  const serialized = serializeAnalysisJson(report, options);
-  validateAnalysisJson(JSON.parse(serialized));
-  await writeFile(outputPath, serialized, "utf8");
+  await writeFile(outputPath, serializeAnalysisJson(report, options), "utf8");
 }

@@ -237,6 +237,113 @@ function createReport(): AnalysisReport {
 }
 
 describe("Analysis JSON", () => {
+  it("accepts reordered keys without changing the serializer's canonical order", () => {
+    const artifact = createAnalysisJson(createReport(), options);
+    const reversed = Object.fromEntries(Object.entries(artifact).reverse());
+    reversed.metadata = Object.fromEntries(Object.entries(artifact.metadata).reverse());
+
+    expect(() => validateAnalysisJson(reversed)).not.toThrow();
+    expect(Object.keys(JSON.parse(serializeAnalysisJson(createReport(), options)))).toEqual(
+      Object.keys(artifact),
+    );
+  });
+
+  it("allows nested extension fields while requiring the canonical top-level sections", () => {
+    const artifact = createAnalysisJson(createReport(), options);
+    expect(() =>
+      validateAnalysisJson({ ...artifact, summary: { ...artifact.summary, custom: "team-note" } }),
+    ).not.toThrow();
+    expect(() => validateAnalysisJson({ ...artifact, custom: "team-note" })).toThrow(
+      "additional properties",
+    );
+  });
+
+  it("rejects malformed data in each section with a location in the artifact", () => {
+    const artifact = createAnalysisJson(createReport(), options);
+    const invalid: readonly [string, unknown][] = [
+      ["/metadata", { ...artifact, metadata: { version: artifact.metadata.version } }],
+      ["/project/root", { ...artifact, project: { ...artifact.project, root: "/tmp" } }],
+      ["/summary", { ...artifact, summary: null }],
+      ["/metrics/imports", { ...artifact, metrics: { ...artifact.metrics, imports: 1.5 } }],
+      ["/score", { ...artifact, score: 0 }],
+      [
+        "/score/metadata/confidence/value",
+        {
+          ...artifact,
+          score: {
+            ...artifact.score,
+            metadata: {
+              ...artifact.score.metadata,
+              confidence: { reason: "Invalid", value: Number.POSITIVE_INFINITY },
+            },
+          },
+        },
+      ],
+      ["/findings/0", { ...artifact, findings: [null] }],
+      [
+        "/findings/0/location/line",
+        {
+          ...artifact,
+          findings: [
+            { ...artifact.findings[0], location: { ...artifact.findings[0]?.location, line: "1" } },
+          ],
+        },
+      ],
+      ["/graph", { ...artifact, graph: [] }],
+      [
+        "/graph/edges/0/isBroken",
+        {
+          ...artifact,
+          graph: { ...artifact.graph, edges: [{ ...artifact.graph.edges[0], isBroken: 0 }] },
+        },
+      ],
+      ["/analysis", { ...artifact, analysis: null }],
+      [
+        "/analysis/history/0/overallScore",
+        {
+          ...artifact,
+          analysis: {
+            ...artifact.analysis,
+            history: [{ generatedAt: "2026-07-18", overallScore: {} }],
+          },
+        },
+      ],
+      [
+        "/analysis/policies/0",
+        { ...artifact, analysis: { ...artifact.analysis, policies: [false] } },
+      ],
+    ];
+    for (const [path, value] of invalid) {
+      expect(() => validateAnalysisJson(value)).toThrow(path);
+    }
+  });
+
+  it("accepts historical v1 artifacts with the score and analysis fields from the first release", () => {
+    const artifact = createAnalysisJson(createReport(), options);
+    const { risks, strengths, weaknesses } = artifact.analysis;
+    const legacy = {
+      ...artifact,
+      analysis: { risks, strengths, weaknesses },
+      score: {
+        ...artifact.score,
+        breakdown: {
+          deductions: [
+            {
+              category: "imports",
+              findingCount: 1,
+              penalty: 1,
+              reason: "Test",
+              ruleId: "legacy-rule",
+            },
+          ],
+          strengths: artifact.score.breakdown.strengths,
+          weaknesses: artifact.score.breakdown.weaknesses,
+        },
+      },
+    };
+    expect(() => validateAnalysisJson(legacy)).not.toThrow();
+  });
+
   it("serializes a deterministic, sanitized v1 artifact", () => {
     const report = createReport();
     const first = serializeAnalysisJson(report, options);
@@ -320,6 +427,14 @@ describe("Analysis JSON", () => {
     };
 
     expect(() => validateAnalysisJson(unsafe)).toThrow("absolute paths");
+    expect(() =>
+      validateAnalysisJson({
+        ...artifact,
+        findings: [
+          { ...firstFinding, location: { ...firstFinding.location, file: "C:\\private\\file.ts" } },
+        ],
+      }),
+    ).toThrow("absolute paths");
   });
 
   it("validates then writes UTF-8 JSON", async () => {
