@@ -405,6 +405,18 @@ function countFindings(findings: readonly Finding[], severity: Finding["severity
   return findings.filter((finding) => finding.severity === severity).length;
 }
 
+export function summarizeAnalysis(report: AnalysisReport): AnalysisJsonSummary {
+  return {
+    critical: countFindings(report.findings, Severity.Critical),
+    errors: countFindings(report.findings, Severity.Error),
+    grade: report.score.grade,
+    info: countFindings(report.findings, Severity.Info),
+    overallScore: report.score.overall,
+    totalFindings: report.findings.length,
+    warnings: countFindings(report.findings, Severity.Warning),
+  };
+}
+
 function createHotspots(
   findings: readonly AnalysisJsonFinding[],
   score: ArchitectureScore,
@@ -621,15 +633,7 @@ export function createAnalysisJson(
       sourceFiles: report.project.metadata.sourceFiles,
       workspace: report.project.workspace,
     },
-    summary: {
-      critical: countFindings(report.findings, Severity.Critical),
-      errors: countFindings(report.findings, Severity.Error),
-      grade: report.score.grade,
-      info: countFindings(report.findings, Severity.Info),
-      overallScore: report.score.overall,
-      totalFindings: report.findings.length,
-      warnings: countFindings(report.findings, Severity.Warning),
-    },
+    summary: summarizeAnalysis(report),
     metrics: {
       components: report.model.components.length,
       contexts: report.model.contexts.length,

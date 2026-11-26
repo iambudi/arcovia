@@ -1,12 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Command } from "commander";
+import { type Command, Option } from "commander";
 
+import { summarizeAnalysis } from "../../reporters/analysis-json/analysis-json.js";
 import {
   type AnalysisBenchmarkProfile,
   ConsoleReporter,
   parseAnalysisBenchmarkProfile,
+  renderParserErrors,
 } from "../../reporters/index.js";
 import { createCliConfiguration } from "../config.js";
 import type { CliDependencies } from "../dependencies.js";
@@ -20,6 +22,7 @@ export interface AnalyzeOptions {
   readonly json?: boolean;
   readonly open?: boolean;
   readonly output?: string;
+  readonly summaryJson?: boolean;
   readonly verbose?: boolean;
 }
 
@@ -37,13 +40,22 @@ export function register(program: Command, dependencies: CliDependencies): void 
       "use Arcovia global bands or a custom benchmark profile JSON file",
     )
     .option("--output <path>", "write reports to a directory")
+    .addOption(
+      new Option("--summary-json", "print CI metrics as JSON without writing reports").conflicts([
+        "html",
+        "json",
+        "open",
+        "output",
+        "benchmark",
+      ]),
+    )
     .option("--verbose", "display verbose execution information")
     .action(async (projectPath: string | undefined, options: AnalyzeOptions) => {
       const progress = new Progress(dependencies.createSpinner());
       const cliConfiguration = createCliConfiguration(dependencies.configuration, options);
       const currentDirectory = dependencies.currentDirectory();
       const resolvedProjectPath = resolve(currentDirectory, projectPath ?? ".");
-      const generateDefaultReports = !options.html && !options.json;
+      const generateDefaultReports = !options.html && !options.json && !options.summaryJson;
       const generateHtml = options.html || options.open || generateDefaultReports;
       const explicitOutputPath =
         options.output === undefined ? undefined : resolve(currentDirectory, options.output);
@@ -72,6 +84,15 @@ export function register(program: Command, dependencies: CliDependencies): void 
           `Scanned ${report.project.metadata.sourceFiles} files (${report.model.modules.length} modules)`,
         );
         progress.succeed(`Analysis completed in ${formatDuration(report.metadata.duration)}`);
+        if (options.summaryJson) {
+          const { overallScore, grade, critical, errors, warnings } = summarizeAnalysis(report);
+          const parserErrors = renderParserErrors(report);
+          if (parserErrors) dependencies.standardError.write(`${parserErrors}\n`);
+          dependencies.standardOutput.write(
+            `${JSON.stringify({ overallScore, grade, critical, errors, warnings })}\n`,
+          );
+          return;
+        }
         const outputPath = explicitOutputPath ?? join(report.project.root, ".arcovia-report");
         const reportUrl = generateHtml
           ? pathToFileURL(join(outputPath, "report.html")).href

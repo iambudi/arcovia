@@ -139,6 +139,15 @@ arcovia analyze . --open
 arcovia doctor
 ```
 
+## CI quality gate
+
+`--summary-json` writes score, grade, and finding counts to stdout without creating report files. Progress and diagnostics go to stderr. For grade A or better, require a score of at least 93.
+
+```bash
+set -o pipefail
+arcovia analyze . --summary-json | jq -e '.overallScore >= 93'
+```
+
 ## Architecture policies
 
 Arcovia `v0.2.0` adds custom policy rules through `.arcovia.json`. Use policies
@@ -147,6 +156,16 @@ from importing server code. Policies are evaluated as normal findings and appear
 in the terminal, JSON, and HTML reports. See the
 [custom policy rules guide](https://arcovia.ghazikhan.in/guides/custom-policy-rules/) for the
 schema, presets, `extends`, overrides, and examples.
+
+Override built-in rule thresholds per project with the `rules` field in `.arcovia.json`. [Supported thresholds](docs/src/content/docs/guides/custom-policy-rules.md#built-in-rule-thresholds)
+
+```json
+{
+  "rules": {
+    "deeply-nested-jsx": { "maxDepth": 10 }
+  }
+}
+```
 
 ## Report history and timeline
 

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -63,6 +63,65 @@ function createDependencies(overrides: Partial<CliDependencies> = {}): {
 }
 
 describe("Arcovia CLI", () => {
+  it("writes only summary metrics to stdout and reports progress on stderr without artifacts", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-summary-"));
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await writeFile(join(directory, "package.json"), '{"name":"summary-fixture"}');
+      await writeFile(join(directory, "a.ts"), 'import { b } from "./b.js"; export const a = b;');
+      await writeFile(join(directory, "b.ts"), 'import { a } from "./a.js"; export const b = a;');
+      await writeFile(join(directory, "syntax.ts"), "export const incomplete = ;");
+      const stdout: string[] = [];
+      const runtime = createDefaultDependencies();
+      const { dependencies } = createDependencies({
+        commandRunner: runtime.commandRunner,
+        createSpinner: runtime.createSpinner,
+        currentDirectory: () => directory,
+        fileSystem: runtime.fileSystem,
+        standardError: process.stderr,
+        standardOutput: { write: (message) => stdout.push(message) },
+      });
+
+      expect(await run(["node", "arcovia", "analyze", "--summary-json"], dependencies)).toBe(
+        ExitCode.Success,
+      );
+      expect(stdout).toHaveLength(1);
+      expect(JSON.parse(stdout.join(""))).toEqual({
+        overallScore: expect.any(Number),
+        grade: expect.any(String),
+        critical: 1,
+        errors: 0,
+        warnings: expect.any(Number),
+      });
+      const diagnostics = stderr.mock.calls.map(([message]) => String(message)).join("");
+      expect(diagnostics).toContain("Scanning project");
+      expect(diagnostics).toContain("Parser Error");
+      expect((await readdir(directory)).sort()).toEqual([
+        "a.ts",
+        "b.ts",
+        "package.json",
+        "syntax.ts",
+      ]);
+    } finally {
+      stderr.mockRestore();
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it.each([["--html"], ["--json"], ["--open"], ["--output", "reports"], ["--benchmark"]])(
+    "rejects --summary-json together with %s before analysis",
+    async (...flags) => {
+      const analyze = vi.fn(async (input: AnalyzeProjectInput) => createReport(input.projectPath));
+      const { dependencies, output } = createDependencies({ commandRunner: { analyze } });
+
+      expect(
+        await run(["node", "arcovia", "analyze", "--summary-json", ...flags], dependencies),
+      ).toBe(ExitCode.InvalidArguments);
+      expect(output.join("")).toContain("cannot be used with");
+      expect(analyze).not.toHaveBeenCalled();
+    },
+  );
+
   it("recognizes a symlinked executable as the CLI entrypoint", () => {
     const realPaths = new Map([
       ["/usr/local/bin/arcovia", "/workspace/dist/cli.js"],
