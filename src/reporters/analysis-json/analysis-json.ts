@@ -372,6 +372,7 @@ function toScore(score: ArchitectureScore): ArchitectureScore {
     breakdown,
     categories: score.categories
       .map((category) => ({
+        ...(category.assessed === undefined ? {} : { assessed: category.assessed }),
         category: category.category,
         penalty: category.penalty,
         score: category.score,

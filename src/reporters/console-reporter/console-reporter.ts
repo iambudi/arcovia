@@ -104,6 +104,7 @@ export class ConsoleReporter {
     ];
     const reportSection = reports.length === 0 ? [] : ["", ...reports];
     const policyEvaluations = report.policyEvaluations ?? [];
+    const context = report.score.categories.find(({ category }) => category === "context");
     const policyConfiguration = report.policyConfiguration;
     const failedPolicies = policyEvaluations.filter((policy) => policy.status === "failed");
     const policySection =
@@ -146,6 +147,9 @@ export class ConsoleReporter {
       `Score          ${report.score.overall.toFixed(2)} / 100`,
       `Grade          ${report.score.grade}`,
       `Status         ${health}`,
+      ...(context?.assessed === false
+        ? [`Context        Not assessed (${context.weight}% weight)`]
+        : []),
       "",
       "Summary",
       ...wrapText(createSummary(report), 62),

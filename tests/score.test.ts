@@ -115,10 +115,31 @@ describe("ScoreEngine", () => {
     expect(score.overall).toBe(100);
     expect(score.grade).toBe("A+");
     expect(score.categories.every((category) => category.score === 100)).toBe(true);
+    expect(score.categories.find(({ category }) => category === "context")).toEqual({
+      assessed: false,
+      category: "context",
+      penalty: 0,
+      score: 100,
+      weight: 5,
+    });
     expect(score.breakdown.deductions).toEqual([]);
     expect(score.breakdown.contributors).toEqual([]);
     expect(score.breakdown.strengths).toContain("No critical architecture findings were detected.");
+    expect(score.breakdown.strengths).toContain("7 of 7 assessed categories are at or above 90.");
     expect(score.metadata.confidence.value).toBe(100);
+  });
+
+  it("reports actual Context findings as assessed while keeping the category weight", () => {
+    const finding = { ...createFinding("context", Severity.Warning), category: "context" };
+    const score = new ScoreEngine().calculate(createInput([finding]));
+
+    expect(score.categories.find(({ category }) => category === "context")).toEqual({
+      category: "context",
+      penalty: 1,
+      score: 99,
+      weight: 5,
+    });
+    expect(score.breakdown.categoryWeightedScore).toBe(99.95);
   });
 
   it("uses parsed source coverage and counts syntax errors once per file", () => {

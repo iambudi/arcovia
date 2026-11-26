@@ -191,7 +191,10 @@ export function renderCategoryBreakdown(score: ArchitectureScore): string {
           (priority.get(right.category) ?? Number.MAX_SAFE_INTEGER) ||
         compareText(left.category, right.category),
     )
-    .map((category) => ({ category: category.category, score: String(category.score) }));
+    .map((category) => ({
+      category: category.category,
+      score: category.assessed === false ? "Not assessed" : String(category.score),
+    }));
   return [
     "Category Breakdown",
     formatTable(

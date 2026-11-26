@@ -16,6 +16,8 @@ export type ScoreCategory =
 
 /** A category score and the weight it contributes to the overall score. */
 export interface CategoryScore {
+  /** False when the numeric score is a placeholder for a category without an assessment. */
+  readonly assessed?: boolean;
   readonly category: ScoreCategory;
   readonly penalty: number;
   readonly score: number;

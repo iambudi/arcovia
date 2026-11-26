@@ -26,6 +26,8 @@ Arcovia begins at 100, then applies category deductions, a capped maintenance-bu
 | Context | 5% |
 | Routes | 5% |
 
+Arcovia reports Context as **Not assessed** while there is no built-in Context rule. Its default 5% weight and neutral contribution to the overall score are retained. JSON artifacts mark this state with `assessed: false` and keep the numeric score for compatibility.
+
 Repeated findings use diminishing penalties, and certain hygiene rules have caps. This keeps a large number of similar signals from overwhelming the score.
 
 ## Grades

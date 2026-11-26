@@ -12,6 +12,7 @@ import {
   type ScoreGrade,
   Severity,
 } from "../domain/index.js";
+import { INITIAL_RULES } from "../rules/initial-rules.js";
 
 /** Input consumed by the deterministic Score Engine. */
 export interface ScoreInput {
@@ -55,6 +56,7 @@ const DEFAULT_WEIGHTS: Readonly<Record<ScoreCategory, number>> = {
   context: 5,
   routes: 5,
 };
+const HAS_CONTEXT_RULE = INITIAL_RULES.some(({ category }) => category === "context");
 const DEFAULT_PENALTIES: Readonly<Record<Severity, number>> = {
   [Severity.Critical]: 15,
   [Severity.Error]: 8,
@@ -199,10 +201,11 @@ function createStrengths(
   if (!findings.some((finding) => finding.severity === Severity.Critical)) {
     strengths.push("No critical architecture findings were detected.");
   }
-  const healthyCategories = categories.filter((category) => category.score >= 90).length;
+  const assessedCategories = categories.filter((category) => category.assessed !== false);
+  const healthyCategories = assessedCategories.filter((category) => category.score >= 90).length;
   if (healthyCategories > 0) {
     strengths.push(
-      `${healthyCategories} of ${categories.length} score categories are at or above 90.`,
+      `${healthyCategories} of ${assessedCategories.length} assessed categories are at or above 90.`,
     );
   }
   return strengths;
@@ -345,10 +348,12 @@ function createCategoryScores(
 ): readonly CategoryScore[] {
   const weights = normalizeWeights(configuration.categoryWeights);
   return CATEGORIES.map((category) => {
-    const penalty = deductions
-      .filter((deduction) => deduction.category === category)
-      .reduce((total, deduction) => total + deduction.penalty, 0);
+    const categoryDeductions = deductions.filter((deduction) => deduction.category === category);
+    const penalty = categoryDeductions.reduce((total, deduction) => total + deduction.penalty, 0);
     return {
+      ...(category === "context" && !HAS_CONTEXT_RULE && categoryDeductions.length === 0
+        ? { assessed: false }
+        : {}),
       category,
       penalty: round(penalty),
       score: round(clamp(100 - penalty, 0, 100)),

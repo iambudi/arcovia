@@ -86,21 +86,25 @@ const score = object(
       ],
     ),
     categories: array(
-      object({
-        category: oneOfStrings(
-          "architecture",
-          "components",
-          "complexity",
-          "context",
-          "hooks",
-          "imports",
-          "performance",
-          "routes",
-        ),
-        penalty: nonnegative,
-        score: percentage,
-        weight: percentage,
-      }),
+      object(
+        {
+          assessed: boolean,
+          category: oneOfStrings(
+            "architecture",
+            "components",
+            "complexity",
+            "context",
+            "hooks",
+            "imports",
+            "performance",
+            "routes",
+          ),
+          penalty: nonnegative,
+          score: percentage,
+          weight: percentage,
+        },
+        ["assessed"],
+      ),
     ),
     grade,
     metadata: object({

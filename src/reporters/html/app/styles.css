@@ -274,6 +274,10 @@ h3 {
   display: block;
   margin: 0.5rem 0;
 }
+.category .category-unassessed {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
 .category i {
   display: block;
   height: 3px;

@@ -378,10 +378,16 @@ function Dashboard({
               type="button"
             >
               <span>{category.category}</span>
-              <strong>{category.score}</strong>
-              <i>
-                <b style={{ width: `${category.score}%` }} />
-              </i>
+              {category.assessed === false ? (
+                <strong className="category-unassessed">Not assessed</strong>
+              ) : (
+                <>
+                  <strong>{category.score}</strong>
+                  <i>
+                    <b style={{ width: `${category.score}%` }} />
+                  </i>
+                </>
+              )}
             </button>
           ))}
         </div>

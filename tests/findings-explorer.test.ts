@@ -323,6 +323,25 @@ describe("HTML findings explorer", () => {
   });
 });
 
+describe("HTML category health", () => {
+  it("shows unassessed Context without a numeric score or health meter", () => {
+    const report = startReport({
+      ...analysis,
+      score: {
+        ...analysis.score,
+        categories: [
+          ...analysis.score.categories,
+          { assessed: false, category: "context", penalty: 0, score: 100, weight: 5 },
+        ],
+      },
+    });
+    expect(elements(report.button("contextNot assessed")).some(({ type }) => type === "b")).toBe(
+      false,
+    );
+    expect(elements(report.button("architecture94")).some(({ type }) => type === "b")).toBe(true);
+  });
+});
+
 describe("HTML dependency graph", () => {
   it("keeps every node in a dense group and sorts its inspector labels", () => {
     const packages = Array.from({ length: 256 }, (_, index) => {

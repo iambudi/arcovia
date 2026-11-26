@@ -344,6 +344,26 @@ describe("Analysis JSON", () => {
     expect(() => validateAnalysisJson(legacy)).not.toThrow();
   });
 
+  it("serializes Context assessment as an optional boolean", () => {
+    const report = createReport();
+    const category = { category: "context", penalty: 0, score: 100, weight: 5 } as const;
+    const artifact = createAnalysisJson(
+      { ...report, score: { ...report.score, categories: [{ ...category, assessed: false }] } },
+      options,
+    );
+    expect(artifact.score.categories).toEqual([{ ...category, assessed: false }]);
+    expect(() => validateAnalysisJson(artifact)).not.toThrow();
+    expect(() =>
+      validateAnalysisJson({ ...artifact, score: { ...artifact.score, categories: [category] } }),
+    ).not.toThrow();
+    expect(() =>
+      validateAnalysisJson({
+        ...artifact,
+        score: { ...artifact.score, categories: [{ ...category, assessed: "false" }] },
+      }),
+    ).toThrow("/score/categories/0/assessed");
+  });
+
   it("serializes a deterministic, sanitized v1 artifact", () => {
     const report = createReport();
     const first = serializeAnalysisJson(report, options);

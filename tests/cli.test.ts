@@ -194,6 +194,7 @@ describe("Arcovia CLI", () => {
 
       const reportPath = join(directory, ".arcovia-report", "report.html");
       expect(output.join("")).toContain(`Report         ${reportPath}`);
+      expect(output.join("")).toContain("Context        Not assessed (5% weight)");
       expect(await readFile(reportPath, "utf8")).toContain("<!doctype html>");
       const artifact: unknown = JSON.parse(
         await readFile(join(directory, ".arcovia-report", "analysis.json"), "utf8"),
