@@ -200,25 +200,52 @@ function isOwnerGone(pid: number): boolean {
   }
 }
 
-const LEGACY_ANALYSIS_NAME =
-  /^analysis-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(?:-\d+)?\.json$/u;
+const ANALYSIS_ARCHIVE_NAME =
+  /^analysis-((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z(?:-(\d+))?\.json$/u;
+const MAX_ARCHIVE_READS = 32;
+const ARCHIVE_READ_BATCH_SIZE = 4;
 
-async function readArchiveHistory(directory: string): Promise<AnalysisJsonHistoryPoint[]> {
-  const folders = [
-    { path: join(directory, "history"), prefix: "history/", pattern: /^analysis-.*\.json$/u },
-    { path: directory, prefix: "", pattern: LEGACY_ANALYSIS_NAME },
-  ];
-  const history = await Promise.all(
-    folders.map(({ path, prefix, pattern }) => readHistoryFolder(path, prefix, pattern)),
-  );
-  return history.flat();
+interface HistoryCandidate {
+  readonly path: string;
+  readonly reportPath: string | undefined;
+  readonly sequence: number;
+  readonly timestamp: number;
 }
 
-async function readHistoryFolder(
+async function readArchiveHistory(directory: string): Promise<AnalysisJsonHistoryPoint[]> {
+  const candidates = (
+    await Promise.all([
+      listHistoryCandidates(join(directory, "history"), "history/"),
+      listHistoryCandidates(directory, ""),
+    ])
+  ).flat();
+  // Use the archive name to bound disk I/O before reading embedded dates. The
+  // wider window leaves room for invalid reports or changes in generation order.
+  const recent = candidates
+    .sort(
+      (left, right) =>
+        right.timestamp - left.timestamp ||
+        right.sequence - left.sequence ||
+        left.path.localeCompare(right.path),
+    )
+    .slice(0, MAX_ARCHIVE_READS);
+  const history: AnalysisJsonHistoryPoint[] = [];
+  for (let offset = 0; offset < recent.length; offset += ARCHIVE_READ_BATCH_SIZE) {
+    const points = await Promise.all(
+      recent
+        .slice(offset, offset + ARCHIVE_READ_BATCH_SIZE)
+        .map(({ path, reportPath }) => readHistoryPoint(path, reportPath)),
+    );
+    for (const point of points) if (point !== undefined) history.push(point);
+  }
+  // When generation dates tie, keep the newer archive in the visible window.
+  return history.reverse();
+}
+
+async function listHistoryCandidates(
   directory: string,
   prefix: string,
-  pattern: RegExp,
-): Promise<AnalysisJsonHistoryPoint[]> {
+): Promise<HistoryCandidate[]> {
   let entries: Set<string>;
   try {
     entries = new Set(await readdir(directory));
@@ -226,18 +253,25 @@ async function readHistoryFolder(
     if (hasErrorCode(error, "ENOENT")) return [];
     throw error;
   }
-  const history = await Promise.all(
-    [...entries]
-      .filter((entry) => pattern.test(entry))
-      .map((entry) => {
-        const html = entry.replace(/^analysis-/u, "report-").replace(/\.json$/u, ".html");
-        return readHistoryPoint(
-          join(directory, entry),
-          entries.has(html) ? `${prefix}${html}` : undefined,
-        );
-      }),
-  );
-  return history.filter((entry): entry is AnalysisJsonHistoryPoint => entry !== undefined);
+  return [...entries].flatMap((entry) => {
+    const archive = ANALYSIS_ARCHIVE_NAME.exec(entry);
+    if (archive === null && (prefix === "" || !/^analysis-.*\.json$/u.test(entry))) {
+      return [];
+    }
+    const html = entry.replace(/^analysis-/u, "report-").replace(/\.json$/u, ".html");
+    const timestamp =
+      archive === null
+        ? Number.NaN
+        : Date.parse(`${archive[1]}T${archive[2]}:${archive[3]}:${archive[4]}.${archive[5]}Z`);
+    return [
+      {
+        path: join(directory, entry),
+        reportPath: entries.has(html) ? `${prefix}${html}` : undefined,
+        sequence: Number(archive?.[6] ?? 1),
+        timestamp: Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY,
+      },
+    ];
+  });
 }
 
 async function readHistoryPoint(
@@ -289,7 +323,9 @@ function isHistoryArtifact(value: unknown): value is {
     typeof summary === "object" &&
     summary !== null &&
     "overallScore" in summary &&
-    typeof summary.overallScore === "number"
+    typeof summary.overallScore === "number" &&
+    summary.overallScore >= 0 &&
+    summary.overallScore <= 100
   );
 }
 

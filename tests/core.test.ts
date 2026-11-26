@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import * as ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   AnalysisAbortedError,
@@ -23,6 +23,11 @@ import {
   type ProjectModel,
   WorkspaceType,
 } from "../src/domain/index.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 const project: Project = {
   files: [],
@@ -259,6 +264,51 @@ describe("ReporterPipeline", () => {
       );
       expect(await readFile(join(directory, legacyJson), "utf8")).toBe(previousAnalysis);
       expect(await readFile(join(directory, legacyHtml), "utf8")).toBe("legacy html");
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("bounds timeline reads while retaining recent valid points in generation order", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-report-history-window-"));
+    const history = join(directory, "history");
+    const date = (day: number): string => new Date(Date.UTC(2026, 4, day)).toISOString();
+    const suffix = (day: number): string => date(day).replaceAll(":", "-").replace(".", "-");
+    const archive = (overallScore: number, generatedAt: string): string =>
+      JSON.stringify({ metadata: { generatedAt }, summary: { overallScore } });
+    try {
+      await mkdir(history);
+      for (let day = 1; day <= 45; day++) {
+        const content =
+          day === 45
+            ? "not JSON"
+            : day === 44
+              ? "{}"
+              : archive(day === 43 ? 101 : day, date(day === 41 ? 1 : day));
+        await writeFile(join(history, `analysis-${suffix(day)}.json`), content);
+      }
+      const legacyHtml = `report-${suffix(46)}.html`;
+      await writeFile(join(directory, `analysis-${suffix(46)}.json`), archive(96, date(46)));
+      await writeFile(join(directory, legacyHtml), "legacy html");
+      const pipeline = createPipeline({
+        jsonReporter: {
+          write: async (path, _report, options) => {
+            const points = options.history ?? [];
+            expect(points.map(({ overallScore }) => overallScore)).toEqual([
+              36, 37, 38, 39, 40, 42, 96,
+            ]);
+            expect(points.at(-1)?.reportPath).toBe(legacyHtml);
+            expect(points.at(-2)?.reportPath).toBeUndefined();
+            await writeFile(path, "current json");
+          },
+        },
+      });
+
+      vi.mocked(readFile).mockClear();
+      await pipeline.execute(report, { json: true, outputDirectory: directory });
+      const reads = vi.mocked(readFile).mock.calls.map(([path]) => path);
+      expect(reads).toHaveLength(32);
+      expect(reads).not.toContain(join(history, `analysis-${suffix(1)}.json`));
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
