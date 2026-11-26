@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { AnalysisReport } from "../domain/index.js";
+import { ConfigurationError } from "../errors/index.js";
 import {
   type AnalysisBenchmarkProfile,
   type AnalysisJsonHistoryPoint,
@@ -79,50 +80,42 @@ export class ReporterPipeline {
   ): Promise<void> {
     const staging = await claimReportOutput(directory);
     try {
+      const projectId = report.project.id;
+      const [json, html] = await Promise.all([
+        readCurrentReport(directory, "analysis.json", projectId),
+        readCurrentReport(directory, "report.html", projectId),
+      ]);
       const historyDirectory = join(directory, "history");
       const timestamp = formatArchiveTimestamp(this.dependencies.now?.() ?? new Date());
       const suffix = await findArchiveSuffix(historyDirectory, timestamp);
-      const reports = await Promise.all(
-        filenames.map(async (filename) => {
-          const latestPath = join(directory, filename);
-          const previous = await statIfPresent(latestPath);
-          if (previous !== undefined && !previous.isFile()) {
-            throw new Error(`Expected a report file at ${latestPath}.`);
-          }
-          return { filename, latestPath, exists: previous !== undefined };
-        }),
-      );
-      const previousJson = reports.find(
-        (entry) => entry.exists && entry.filename === "analysis.json",
-      );
-      const previousHtml = reports.find(
-        (entry) => entry.exists && entry.filename === "report.html",
-      );
-      const previous =
-        previousJson === undefined
-          ? undefined
-          : await readHistoryPoint(previousJson.latestPath, undefined);
-      const htmlGeneratedAt =
-        previous === undefined || previousHtml === undefined
-          ? undefined
-          : await readHtmlGeneratedAt(previousHtml.latestPath);
+      const previous = options.json ? historyPoint(json.data, projectId) : undefined;
+      const previousHtml = options.html && html.exists;
+      const htmlGeneratedAt = isHistoryArtifact(html.data)
+        ? html.data.metadata.generatedAt
+        : undefined;
       // A selective run can leave the latest HTML and JSON from different analyses.
       // Give them distinct archive names so history never pairs those two files.
       const htmlSuffix =
-        htmlGeneratedAt !== undefined && htmlGeneratedAt !== previous?.generatedAt
+        previous !== undefined &&
+        previousHtml &&
+        htmlGeneratedAt !== undefined &&
+        htmlGeneratedAt !== previous.generatedAt
           ? await findArchiveSuffix(historyDirectory, timestamp, suffix)
           : suffix;
-      const replacements = reports.map(
-        ({ filename, exists }): ReportReplacement => ({
+      const replacements = filenames.map((filename): ReportReplacement => {
+        const existing = filename === "analysis.json" ? json : html;
+        return {
           filename,
-          ...(exists ? { archiveSuffix: filename === "report.html" ? htmlSuffix : suffix } : {}),
-        }),
-      );
-      const history = await readArchiveHistory(directory);
+          ...(existing.exists
+            ? { archiveSuffix: filename === "report.html" ? htmlSuffix : suffix }
+            : {}),
+        };
+      });
+      const history = await readArchiveHistory(directory, projectId);
       if (previous !== undefined) {
         history.push({
           ...previous,
-          ...(previousHtml !== undefined && htmlSuffix === suffix
+          ...(previousHtml && htmlSuffix === suffix
             ? { reportPath: `history/${archiveName("report.html", suffix)}` }
             : {}),
         });
@@ -218,7 +211,10 @@ interface HistoryCandidate {
   readonly timestamp: number;
 }
 
-async function readArchiveHistory(directory: string): Promise<AnalysisJsonHistoryPoint[]> {
+async function readArchiveHistory(
+  directory: string,
+  projectId: string,
+): Promise<AnalysisJsonHistoryPoint[]> {
   const candidates = (
     await Promise.all([
       listHistoryCandidates(join(directory, "history"), "history/"),
@@ -240,7 +236,7 @@ async function readArchiveHistory(directory: string): Promise<AnalysisJsonHistor
     const points = await Promise.all(
       recent
         .slice(offset, offset + ARCHIVE_READ_BATCH_SIZE)
-        .map(({ path, reportPath }) => readHistoryPoint(path, reportPath)),
+        .map(({ path, reportPath }) => readHistoryPoint(path, reportPath, projectId)),
     );
     for (const point of points) if (point !== undefined) history.push(point);
   }
@@ -283,29 +279,69 @@ async function listHistoryCandidates(
 async function readHistoryPoint(
   path: string,
   reportPath: string | undefined,
+  projectId: string,
 ): Promise<AnalysisJsonHistoryPoint | undefined> {
   try {
-    const value: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (!isHistoryArtifact(value)) return undefined;
-    return {
-      generatedAt: value.metadata.generatedAt,
-      overallScore: value.summary.overallScore,
-      ...(reportPath === undefined ? {} : { reportPath }),
-    };
+    return historyPoint(
+      parseReportData(await readFile(path, "utf8"), "analysis.json"),
+      projectId,
+      reportPath,
+    );
   } catch {
     return undefined;
   }
 }
 
-async function readHtmlGeneratedAt(path: string): Promise<string | undefined> {
+function historyPoint(
+  value: unknown,
+  projectId: string,
+  reportPath?: string,
+): AnalysisJsonHistoryPoint | undefined {
+  if (reportProjectId(value) !== projectId || !isHistoryArtifact(value)) return undefined;
+  return {
+    generatedAt: value.metadata.generatedAt,
+    overallScore: value.summary.overallScore,
+    ...(reportPath === undefined ? {} : { reportPath }),
+  };
+}
+
+async function readCurrentReport(
+  directory: string,
+  filename: ReportFilename,
+  projectId: string,
+): Promise<{ readonly exists: boolean; readonly data?: unknown }> {
+  const path = join(directory, filename);
+  const existing = await statIfPresent(path);
+  if (existing === undefined) return { exists: false };
+  if (!existing.isFile()) throw new Error(`Expected a report file at ${path}.`);
+  const data = parseReportData(await readFile(path, "utf8"), filename);
+  const owner = reportProjectId(data);
+  if (owner !== undefined && owner !== projectId) {
+    throw new ConfigurationError(`Report output belongs to another project: ${path}.`, [
+      "Choose a separate directory with --output for this project.",
+    ]);
+  }
+  return { exists: true, data };
+}
+
+function parseReportData(content: string, filename: ReportFilename): unknown {
+  const data =
+    filename === "analysis.json"
+      ? content
+      : /<script>window\.__ARCOVIA_ANALYSIS__=(.*);<\/script>/u.exec(content)?.[1];
+  if (data === undefined) return undefined;
   try {
-    const html = await readFile(path, "utf8");
-    const data = /<script>window\.__ARCOVIA_ANALYSIS__=(.*);<\/script>/u.exec(html)?.[1];
-    const value: unknown = data === undefined ? undefined : JSON.parse(data);
-    return isHistoryArtifact(value) ? value.metadata.generatedAt : undefined;
+    return JSON.parse(data) as unknown;
   } catch {
     return undefined;
   }
+}
+
+function reportProjectId(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || !("project" in value)) return undefined;
+  const { project } = value;
+  if (typeof project !== "object" || project === null || !("id" in project)) return undefined;
+  return typeof project.id === "string" && project.id.length > 0 ? project.id : undefined;
 }
 
 function isHistoryArtifact(value: unknown): value is {

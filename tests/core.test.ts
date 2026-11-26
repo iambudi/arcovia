@@ -194,6 +194,7 @@ describe("ReporterPipeline", () => {
   const archivedHtml = "report-2026-07-18T10-30-45-123Z.html";
   const previousAnalysis = JSON.stringify({
     metadata: { generatedAt: "2026-07-17T10:30:45.123Z" },
+    project: { id: project.id },
     summary: { overallScore: 70 },
   });
 
@@ -278,6 +279,71 @@ describe("ReporterPipeline", () => {
     }
   });
 
+  it.each([
+    { existing: "analysis.json", html: true, json: false },
+    { existing: "report.html", html: false, json: true },
+    { existing: "analysis.json", html: true, json: true },
+    { existing: "report.html", html: true, json: true },
+  ])(
+    "rejects another project's $existing before rendering ($html, $json)",
+    async ({ existing, html, json }) => {
+      const directory = await mkdtemp(join(tmpdir(), "arcovia-report-owner-"));
+      try {
+        const payload = JSON.stringify({ project: { id: "another-project" } });
+        const content =
+          existing === "analysis.json"
+            ? payload
+            : `<script>window.__ARCOVIA_ANALYSIS__=${payload};</script>`;
+        const latestPath = join(directory, existing);
+        await writeFile(latestPath, content);
+        const write = vi.fn(async () => undefined);
+        const pipeline = createPipeline({ htmlReporter: { write }, jsonReporter: { write } });
+
+        await expect(
+          pipeline.execute(report, { html, json, outputDirectory: directory }),
+        ).rejects.toThrow("Report output belongs to another project");
+        expect(write).not.toHaveBeenCalled();
+        expect(await readFile(latestPath, "utf8")).toBe(content);
+        expect(await readdir(directory)).toEqual([existing]);
+      } finally {
+        await rm(directory, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it("keeps legacy and foreign archives on disk while omitting them from the timeline", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-report-foreign-history-"));
+    try {
+      const history = join(directory, "history");
+      await mkdir(history);
+      await writeFile(join(history, "analysis-own.json"), previousAnalysis);
+      const foreign = previousAnalysis.replace('"id":"project"', '"id":"other-project"');
+      const legacy = JSON.stringify({
+        metadata: { generatedAt: "2026-07-17T10:30:45.123Z" },
+        summary: { overallScore: 80 },
+      });
+      await writeFile(join(history, "analysis-foreign.json"), foreign);
+      await writeFile(join(history, "analysis-legacy.json"), legacy);
+      await writeFile(join(directory, "analysis.json"), legacy);
+      const pipeline = createPipeline({
+        jsonReporter: {
+          write: async (path, _report, options) => {
+            expect(options.history).toEqual([
+              { generatedAt: "2026-07-17T10:30:45.123Z", overallScore: 70 },
+            ]);
+            await writeFile(path, "current json");
+          },
+        },
+      });
+      await pipeline.execute(report, { json: true, outputDirectory: directory });
+      expect(await readFile(join(history, "analysis-foreign.json"), "utf8")).toBe(foreign);
+      expect(await readFile(join(history, "analysis-legacy.json"), "utf8")).toBe(legacy);
+      expect(await readFile(join(history, archivedJson), "utf8")).toBe(legacy);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
   it("archives the requested pair and reads legacy archives in place", async () => {
     const directory = await mkdtemp(join(tmpdir(), "arcovia-report-history-"));
     const legacyJson = "analysis-2026-07-16T10-30-45-123Z.json";
@@ -320,7 +386,11 @@ describe("ReporterPipeline", () => {
     const date = (day: number): string => new Date(Date.UTC(2026, 4, day)).toISOString();
     const suffix = (day: number): string => date(day).replaceAll(":", "-").replace(".", "-");
     const archive = (overallScore: number, generatedAt: string): string =>
-      JSON.stringify({ metadata: { generatedAt }, summary: { overallScore } });
+      JSON.stringify({
+        metadata: { generatedAt },
+        project: { id: project.id },
+        summary: { overallScore },
+      });
     try {
       await mkdir(history);
       for (let day = 1; day <= 45; day++) {

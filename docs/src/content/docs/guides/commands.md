@@ -33,6 +33,8 @@ arcovia analyze . --json
 arcovia analyze . --open
 ```
 
+Use a separate output directory for each project. Arcovia checks the latest JSON and HTML reports for a different project ID before writing either format. Project IDs depend on the project root path, so use a fresh output directory after moving the project or changing its checkout path. Reports with an unknown project ID can still be archived, but their scores are excluded from the timeline.
+
 ## Check your environment
 
 ```bash
