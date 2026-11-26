@@ -69,11 +69,21 @@ export interface ScannerLogger {
 export class ProjectScanner {
   public constructor(private readonly logger?: ScannerLogger) {}
 
+  /** Resolves project identity without walking or reading source files. */
+  public async inspect(projectPath: string): Promise<Pick<Project, "framework" | "name" | "root">> {
+    const root = await this.findProjectRoot(projectPath);
+    const packageJson = await this.readPackageJson(root);
+    return {
+      framework: detectFramework(packageJson),
+      name: packageJson?.name ?? basename(root),
+      root,
+    };
+  }
+
   /** Scans a project path and returns its normalized domain representation. */
   public async scan(options: ScanOptions): Promise<Project> {
     const startedAt = performance.now();
-    const projectRoot = await this.findProjectRoot(options.projectPath);
-    const packageJson = await this.readPackageJson(projectRoot);
+    const { framework, name, root: projectRoot } = await this.inspect(options.projectPath);
     const ignoreRules = await this.loadIgnoreRules(projectRoot, options.ignore ?? []);
     const counters: ScanCounters = {
       directories: 0,
@@ -88,10 +98,10 @@ export class ProjectScanner {
 
     return {
       files,
-      framework: detectFramework(packageJson),
+      framework,
       id: createId(normalizePath(projectRoot)),
       metadata: createMetadata(counters, files.length, performance.now() - startedAt),
-      name: packageJson?.name ?? basename(projectRoot),
+      name,
       packageManager: await this.detectPackageManager(projectRoot),
       root: normalizePath(projectRoot),
       workspace,

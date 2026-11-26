@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDefaultDependencies } from "../src/cli/default-dependencies.js";
 import type {
   AnalysisReport,
@@ -349,9 +349,88 @@ describe("Arcovia CLI", () => {
     expect(output.join("")).toContain("Run: arcovia analyze ./project");
   });
 
-  it("registers doctor, init, and version commands", async () => {
+  it("reports the project root and framework from a subdirectory", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-doctor-"));
+    try {
+      await mkdir(join(directory, "src"));
+      await writeFile(
+        join(directory, "package.json"),
+        JSON.stringify({ name: "next-fixture", dependencies: { next: "*" } }),
+      );
+      const { dependencies, output } = createDependencies({
+        currentDirectory: () => join(directory, "src"),
+      });
+
+      expect(await run(["node", "arcovia", "doctor"], dependencies)).toBe(ExitCode.Success);
+      expect(output.join("")).toBe(
+        `Arcovia v0.1.0 on Node.js ${process.version}\nProject root: ${directory}\nDetected framework: next\n`,
+      );
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("reports missing projects and invalid manifests with actionable errors", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-doctor-"));
+    try {
+      const missing = createDependencies({ currentDirectory: () => directory });
+      expect(await run(["node", "arcovia", "doctor", "missing"], missing.dependencies)).toBe(
+        ExitCode.ProjectNotFound,
+      );
+      expect(missing.output.join("")).toContain(
+        `Arcovia could not find a project root for: ${join(directory, "missing")}`,
+      );
+      expect(missing.output.join("")).toContain("directory containing package.json");
+
+      await writeFile(join(directory, "package.json"), "{");
+      const invalid = createDependencies({ currentDirectory: () => directory });
+      expect(await run(["node", "arcovia", "doctor", "."], invalid.dependencies)).toBe(
+        ExitCode.ConfigurationError,
+      );
+      expect(invalid.output.join("")).toContain("Fix the JSON syntax in package.json");
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("writes verbose analysis diagnostics to stderr for the requested invocation", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-verbose-"));
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    vi.stubEnv("ARCOVIA_DEBUG", "false");
+    try {
+      await writeFile(join(directory, "package.json"), '{"name":"verbose-fixture"}');
+      await writeFile(join(directory, "index.ts"), "export const value = 1;\n");
+      const runtime = createDefaultDependencies();
+      const { dependencies, output } = createDependencies({
+        commandRunner: runtime.commandRunner,
+        currentDirectory: () => directory,
+        fileSystem: runtime.fileSystem,
+      });
+      const args = ["node", "arcovia", "analyze", "--json"];
+
+      expect(await run([...args, "--verbose"], dependencies)).toBe(ExitCode.Success);
+      expect(stderr).toHaveBeenCalledWith("[DEBUG] Parsing project.\n");
+      expect(output.join("")).not.toContain("[DEBUG]");
+
+      stderr.mockClear();
+      expect(await run(args, dependencies)).toBe(ExitCode.Success);
+      expect(stderr).not.toHaveBeenCalledWith("[DEBUG] Parsing project.\n");
+
+      vi.stubEnv("ARCOVIA_DEBUG", "true");
+      const debugRuntime = createDefaultDependencies();
+      expect(await run(args, { ...dependencies, commandRunner: debugRuntime.commandRunner })).toBe(
+        ExitCode.Success,
+      );
+      expect(stderr).toHaveBeenCalledWith("[DEBUG] Parsing project.\n");
+    } finally {
+      vi.unstubAllEnvs();
+      stderr.mockRestore();
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("registers init and version commands", async () => {
     for (const [command, expectedOutput] of [
-      ["doctor", "Arcovia CLI environment is ready.\n"],
       ["init", "Arcovia does not require project initialization.\n"],
       ["version", "0.1.0\n"],
     ] as const) {

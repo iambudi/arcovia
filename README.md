@@ -135,7 +135,7 @@ arcovia analyze . --json
 # Generate the HTML report and open it in your default browser
 arcovia analyze . --open
 
-# Check the CLI environment
+# Check project discovery and the detected framework
 arcovia doctor
 ```
 

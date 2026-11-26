@@ -37,9 +37,12 @@ arcovia analyze . --open
 
 ```bash
 arcovia doctor
+arcovia doctor ../my-next-app
 ```
 
-Use `doctor` when Arcovia cannot find a supported project or you want to validate the local CLI setup.
+Use `doctor` to see the Arcovia and Node.js versions, the project root Arcovia finds, and the framework it detects from the root `package.json`. It exits with an error if it cannot find the project root or parse the manifest.
+
+To see analysis progress diagnostics on stderr, run `arcovia analyze . --verbose`.
 
 ## Use custom policy rules
 

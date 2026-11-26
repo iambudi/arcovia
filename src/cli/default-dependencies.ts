@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { loadConfiguration, loadPolicyConfiguration } from "../config/index.js";
+import { type Configuration, loadConfiguration, loadPolicyConfiguration } from "../config/index.js";
 import { AnalysisBuilder, CoreEngine, ReporterPipeline } from "../core/index.js";
 import { ArchitectureGraphBuilder } from "../graph/index.js";
 import { ProjectParser } from "../parser/index.js";
@@ -28,12 +28,14 @@ class CoreCommandRunner implements CommandRunner {
   public constructor(
     private readonly engine: CoreEngine,
     private readonly pipeline: ReporterPipeline,
-    private readonly logger: Logger,
+    private readonly configuration: Configuration,
   ) {}
 
   public async analyze(input: AnalyzeProjectInput): Promise<AnalysisReport> {
+    const debug = input.verbose || this.configuration.debug;
     const result = await this.engine.analyze({
-      logger: this.logger,
+      configuration: { debug },
+      logger: new Logger({ level: debug ? "DEBUG" : "INFO" }),
       projectPath: input.projectPath,
     });
     await this.pipeline.execute(result.report, {
@@ -78,7 +80,7 @@ export function createDefaultDependencies(): CliDependencies {
   });
 
   return {
-    commandRunner: new CoreCommandRunner(engine, pipeline, logger),
+    commandRunner: new CoreCommandRunner(engine, pipeline, configuration),
     configuration,
     createSpinner: () => new OraSpinner(),
     currentDirectory: () => process.cwd(),
