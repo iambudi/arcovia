@@ -111,6 +111,29 @@ describe("ProjectParser", () => {
     expect(model.symbols.map((symbol) => symbol.name)).toContain("App");
   });
 
+  it("records only literal calls to CommonJS require", async () => {
+    const projectPath = await createProject({
+      "package.json": '{"name":"require-calls","type":"module"}',
+      "script.cjs": [
+        'const target = "./computed";',
+        "require(target);",
+        'function local(require) { require("./shadowed"); }',
+        '({ require() {} }).require("./method");',
+        'require("./real.cjs");',
+      ].join("\n"),
+      "script.cts": "require(`./real.cts`);",
+      "script.js": 'require("./esm.js");',
+    });
+    const project = await new ProjectScanner().scan({ projectPath });
+
+    const model = new ProjectParser().parse({ project });
+
+    expect(model.imports.map(({ source }) => source).sort()).toEqual(["./real.cjs", "./real.cts"]);
+    expect(model.imports.every(({ isDynamic, isTypeOnly }) => !isDynamic && !isTypeOnly)).toBe(
+      true,
+    );
+  });
+
   it("records anonymous default React components in both export forms", async () => {
     const projectPath = await createProject({
       "package.json": '{"name":"anonymous-components"}',

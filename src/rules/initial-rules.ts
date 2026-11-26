@@ -96,6 +96,7 @@ export const INITIAL_RULES: readonly Rule[] = [
     (context, rule) => {
       const grouped = new Map<string, { first: ImportStatement; count: number }>();
       for (const entry of context.model.imports) {
+        if (entry.isRequire) continue;
         const key = JSON.stringify([entry.fileId, entry.source, entry.isTypeOnly]);
         const group = grouped.get(key);
         if (group === undefined) grouped.set(key, { first: entry, count: 1 });

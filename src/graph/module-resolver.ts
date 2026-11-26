@@ -18,6 +18,7 @@ export type DependencyResolver = (
   source: string,
   sourcePath: string,
   isDynamic?: boolean,
+  isRequire?: boolean,
 ) => DependencyResolution;
 
 /** Resolves Arcovia's supported project-local import spellings to a parsed module. */
@@ -92,17 +93,17 @@ export function createDependencyResolver(
   function resolveDependency(
     source: string,
     containingFile: string,
-    isDynamic: boolean,
+    explicitMode: ts.ResolutionMode,
   ): DependencyResolution {
     const { cache, options, packageRoot } = contextFor(dirname(containingFile));
-    const mode = isDynamic
-      ? ts.ModuleKind.ESNext
-      : ts.getImpliedNodeFormatForFile(
-          containingFile,
-          cache.getPackageJsonInfoCache(),
-          host,
-          options,
-        );
+    const mode =
+      explicitMode ??
+      ts.getImpliedNodeFormatForFile(
+        containingFile,
+        cache.getPackageJsonInfoCache(),
+        host,
+        options,
+      );
     const resolved = ts.resolveModuleName(
       source,
       containingFile,
@@ -147,12 +148,17 @@ export function createDependencyResolver(
     return module === undefined ? { isLocal } : { isLocal, module };
   }
 
-  return (source, sourcePath, isDynamic = false) => {
+  return (source, sourcePath, isDynamic = false, isRequire = false) => {
     const containingFile = absolute(sourcePath);
-    const request = JSON.stringify([canonical(containingFile), source, isDynamic]);
+    const explicitMode = isRequire
+      ? ts.ModuleKind.CommonJS
+      : isDynamic
+        ? ts.ModuleKind.ESNext
+        : undefined;
+    const request = JSON.stringify([canonical(containingFile), source, explicitMode]);
     const existing = resolutions.get(request);
     if (existing !== undefined) return existing;
-    const resolution = resolveDependency(source, containingFile, isDynamic);
+    const resolution = resolveDependency(source, containingFile, explicitMode);
     resolutions.set(request, resolution);
     return resolution;
   };

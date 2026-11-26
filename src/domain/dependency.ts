@@ -5,13 +5,14 @@ export interface Dependency {
   readonly type: "relative" | "package" | "dynamic";
 }
 
-/** An import declaration extracted from a source module. */
+/** An import declaration or module-loading call extracted from a source module. */
 export interface ImportStatement {
   readonly column?: number;
   readonly fileId: string;
   /** Export names as spelled in the source module, before local aliases. */
   readonly importedNames?: readonly string[];
   readonly isDynamic: boolean;
+  readonly isRequire?: true;
   readonly isTypeOnly: boolean;
   readonly line: number;
   readonly source: string;

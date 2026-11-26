@@ -355,16 +355,52 @@ describe("Arcovia CLI", () => {
       name: "a type-only import",
       dependency: 'import type { B } from "./b.js"; export const a: B = 1;',
       cycles: 0,
+      verbatimModuleSyntax: true,
+    },
+    {
+      name: "inline type specifiers with default emit",
+      dependency: 'import { type B } from "./b.js"; export const a: B = 1;',
+      cycles: 0,
+    },
+    {
+      name: "inline type specifiers with verbatim emit",
+      dependency: 'import { type B } from "./b.js"; export const a: B = 1;',
+      cycles: 1,
+      verbatimModuleSyntax: true,
+    },
+    {
+      name: "mixed type and value specifiers",
+      dependency: 'import { type B, b } from "./b.js"; export const a = () => b;',
+      cycles: 1,
+    },
+    {
+      name: "an empty named import with verbatim emit",
+      dependency: 'import {} from "./b.js"; export const a = 1;',
+      cycles: 1,
+      verbatimModuleSyntax: true,
+    },
+    {
+      name: "a side-effect import",
+      dependency: 'import "./b.js"; export const a = 1;',
+      cycles: 1,
     },
     {
       name: "a type-only re-export",
       dependency: 'export type { B } from "./b.js"; export const a = 1;',
       cycles: 0,
     },
-  ])("scores circular dependencies through $name", async ({ dependency, cycles }) => {
+  ])("scores cycles through $name", async (fixture) => {
+    const { dependency, cycles, verbatimModuleSyntax } = fixture;
     const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-runtime-cycles-"));
     try {
-      await writeFile(join(directory, "package.json"), '{"name":"runtime-cycle-fixture"}');
+      await writeFile(
+        join(directory, "package.json"),
+        '{"name":"runtime-cycle-fixture","type":"module"}',
+      );
+      await writeFile(
+        join(directory, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { module: "NodeNext", verbatimModuleSyntax } }),
+      );
       await writeFile(join(directory, "a.ts"), dependency);
       await writeFile(
         join(directory, "b.ts"),
@@ -393,6 +429,52 @@ describe("Arcovia CLI", () => {
           .filter(({ ruleId }) => ruleId === "no-circular-imports")
           .map(({ severity }) => severity),
       ).toEqual(cycles === 0 ? [] : ["critical"]);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("scores a literal CommonJS require cycle as critical", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-commonjs-cycle-"));
+    try {
+      await writeFile(
+        join(directory, "package.json"),
+        JSON.stringify({
+          name: "commonjs-cycle-fixture",
+          type: "commonjs",
+          imports: { "#entry": { import: "./decoy.mjs", require: "./a.cjs" } },
+        }),
+      );
+      await writeFile(
+        join(directory, "a.cjs"),
+        'exports.load = require("./b"); exports.reload = () => require("./b");',
+      );
+      await writeFile(join(directory, "b.js"), 'exports.load = require("#entry");');
+      await writeFile(join(directory, "decoy.mjs"), "export const decoy = true;");
+
+      const runtime = createDefaultDependencies();
+      const { dependencies } = createDependencies({
+        commandRunner: runtime.commandRunner,
+        currentDirectory: () => directory,
+        fileSystem: runtime.fileSystem,
+      });
+      expect(await run(["node", "arcovia", "analyze", "--json"], dependencies)).toBe(
+        ExitCode.Success,
+      );
+
+      const report = JSON.parse(
+        await readFile(join(directory, ".arcovia-report", "analysis.json"), "utf8"),
+      ) as AnalysisJsonFile;
+      expect(report.graph.edges).toHaveLength(2);
+      expect(report.graph.statistics.cycles).toBe(1);
+      expect(report.summary.critical).toBe(1);
+      expect(report.score.breakdown.criticalRiskAdjustment).toBe(10);
+      expect(report.findings).toContainEqual(
+        expect.objectContaining({ ruleId: "no-circular-imports", severity: "critical" }),
+      );
+      expect(report.findings).not.toContainEqual(
+        expect.objectContaining({ ruleId: "duplicate-imports" }),
+      );
     } finally {
       await rm(directory, { force: true, recursive: true });
     }

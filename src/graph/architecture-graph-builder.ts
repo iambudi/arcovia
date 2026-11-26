@@ -105,7 +105,7 @@ function buildEdges(
     const target = resolveTarget(
       statement,
       source.path,
-      resolveModule(statement.source, source.path, statement.isDynamic),
+      resolveModule(statement.source, source.path, statement.isDynamic, statement.isRequire),
     );
     if (!nodes.has(target.id)) nodes.set(target.id, target.node);
     const edgeKey = `${source.id}:${target.id}`;

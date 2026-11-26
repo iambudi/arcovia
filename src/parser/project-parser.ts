@@ -18,6 +18,13 @@ import {
   type Route,
 } from "../domain/index.js";
 
+import {
+  createDynamicImportStatement,
+  createImportStatement,
+  createReExportStatement,
+  createRequireImportStatement,
+  isCommonJsSourceFile,
+} from "./import-syntax.js";
 import type { ParserInput } from "./parser-input.js";
 import {
   hasReactType,
@@ -42,6 +49,7 @@ export class ProjectParser {
     });
     const model = createEmptyModel();
     const checker = program.getTypeChecker();
+    const verbatimModuleSyntax = program.getCompilerOptions().verbatimModuleSyntax === true;
 
     for (const sourceFile of program.getSourceFiles()) {
       const projectFile = fileByAbsolutePath.get(resolve(sourceFile.fileName));
@@ -54,6 +62,7 @@ export class ProjectParser {
         projectFile,
         input.project.framework,
         checker,
+        verbatimModuleSyntax,
       );
       appendFileModel(model, fileModel);
       model.parseErrors.push(...collectParseErrors(program, sourceFile, projectFile.id));
@@ -86,26 +95,23 @@ export class ProjectParser {
     projectFile: ProjectFile,
     framework: FrameworkType,
     checker: ts.TypeChecker,
+    verbatimModuleSyntax: boolean,
   ): MutableFileModel {
     const model = createEmptyFileModel(projectFile.id);
     const exportNames = collectExports(sourceFile, projectFile.id, model.exports);
     const isNextRouteHandlerModule =
       framework === FrameworkType.Next && isNextRouteHandlerFile(projectFile);
+    let isCommonJs: boolean | undefined;
 
     const visit = (node: ts.Node): void => {
       if (ts.isImportDeclaration(node)) {
-        model.imports.push(createImportStatement(node, sourceFile, projectFile.id));
+        model.imports.push(
+          createImportStatement(node, sourceFile, projectFile.id, verbatimModuleSyntax),
+        );
       } else if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
-        const position = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-        model.reExports.push({
-          column: position.character + 1,
-          fileId: projectFile.id,
-          isTypeOnly: node.isTypeOnly,
-          line: position.line + 1,
-          source: ts.isStringLiteral(node.moduleSpecifier)
-            ? node.moduleSpecifier.text
-            : node.moduleSpecifier.getText(sourceFile),
-        });
+        model.reExports.push(
+          createReExportStatement(node, node.moduleSpecifier, sourceFile, projectFile.id),
+        );
       } else if (
         ts.isCallExpression(node) &&
         node.expression.kind === ts.SyntaxKind.ImportKeyword
@@ -153,6 +159,16 @@ export class ProjectParser {
       } else if (ts.isTypeAliasDeclaration(node)) {
         model.symbols.push(createSymbol(node.name.text, "type", node, sourceFile, projectFile.id));
       } else if (ts.isCallExpression(node)) {
+        const requiredImport = createRequireImportStatement(
+          node,
+          sourceFile,
+          projectFile.id,
+          checker,
+        );
+        if (requiredImport !== undefined) {
+          isCommonJs ??= isCommonJsSourceFile(sourceFile);
+          if (isCommonJs) model.imports.push(requiredImport);
+        }
         const hook = hookName(node.expression, checker);
         if (hook !== undefined) {
           model.hooks.push(createHook(node, hook, sourceFile, projectFile.id));
@@ -323,46 +339,6 @@ function collectExports(
   }
 
   return new Set([...exports.map((entry) => entry.name), ...defaultBindings]);
-}
-
-function createImportStatement(
-  node: ts.ImportDeclaration,
-  sourceFile: ts.SourceFile,
-  fileId: string,
-): ImportStatement {
-  const source = ts.isStringLiteral(node.moduleSpecifier)
-    ? node.moduleSpecifier.text
-    : node.moduleSpecifier.getText(sourceFile);
-  const position = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-  return {
-    column: position.character + 1,
-    fileId,
-    importedNames: getImportedNames(node.importClause),
-    isDynamic: false,
-    isTypeOnly: node.importClause?.isTypeOnly ?? false,
-    line: position.line + 1,
-    source,
-    specifiers: getImportSpecifiers(node.importClause),
-    type: dependencyType(source),
-  };
-}
-
-function createDynamicImportStatement(
-  node: ts.CallExpression,
-  sourceFile: ts.SourceFile,
-  fileId: string,
-): ImportStatement | undefined {
-  const argument = node.arguments[0];
-  if (argument === undefined || !ts.isStringLiteralLike(argument)) return undefined;
-  return {
-    fileId,
-    isDynamic: true,
-    isTypeOnly: false,
-    line: lineOf(node, sourceFile),
-    source: argument.text,
-    specifiers: [],
-    type: "dynamic",
-  };
 }
 
 function createFunctionComponent(
@@ -776,31 +752,6 @@ function defaultCompilerOptions(): ts.CompilerOptions {
     skipLibCheck: true,
     target: ts.ScriptTarget.ES2022,
   };
-}
-
-function dependencyType(source: string): ImportStatement["type"] {
-  return source.startsWith(".") ? "relative" : "package";
-}
-
-function getImportSpecifiers(clause: ts.ImportClause | undefined): readonly string[] {
-  if (clause === undefined) return [];
-  const names = clause.name === undefined ? [] : [clause.name.text];
-  if (clause.namedBindings === undefined) return names;
-  if (ts.isNamespaceImport(clause.namedBindings))
-    return [...names, `* as ${clause.namedBindings.name.text}`];
-  return [...names, ...clause.namedBindings.elements.map((element) => element.name.text)];
-}
-
-function getImportedNames(clause: ts.ImportClause | undefined): readonly string[] {
-  if (clause === undefined) return [];
-  const names = clause.name === undefined ? [] : ["default"];
-  const bindings = clause.namedBindings;
-  if (bindings === undefined) return names;
-  if (ts.isNamespaceImport(bindings)) return [...names, "*"];
-  return [
-    ...names,
-    ...bindings.elements.map((entry) => entry.propertyName?.text ?? entry.name.text),
-  ];
 }
 
 function getStatementNames(statement: ts.Statement): readonly string[] {
