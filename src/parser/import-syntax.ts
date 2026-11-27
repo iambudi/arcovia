@@ -100,12 +100,31 @@ export function createDynamicImportStatement(
   return {
     fileId,
     isDynamic: true,
+    ...(isTopLevelAwaited(node) ? { isTopLevelAwaited: true } : {}),
     isTypeOnly: false,
     line: position.line + 1,
     source: argument.text,
     specifiers: [],
     type: "dynamic",
   };
+}
+
+function isTopLevelAwaited(node: ts.CallExpression): boolean {
+  let parent = node.parent;
+  while (
+    ts.isParenthesizedExpression(parent) ||
+    ts.isAsExpression(parent) ||
+    ts.isTypeAssertionExpression(parent) ||
+    ts.isNonNullExpression(parent) ||
+    ts.isSatisfiesExpression(parent)
+  ) {
+    parent = parent.parent;
+  }
+  if (!ts.isAwaitExpression(parent)) return false;
+  for (let scope = parent.parent; !ts.isSourceFile(scope); scope = scope.parent) {
+    if (ts.isFunctionLike(scope)) return false;
+  }
+  return true;
 }
 
 export function createReExportStatement(

@@ -27,31 +27,14 @@ export const INITIAL_RULES: readonly Rule[] = [
     "Circular imports",
     "imports",
     Severity.Critical,
-    (context, rule) =>
-      context.graph.cycles.map((cycle) => {
-        const nodes = cycle.nodes
-          .map((id) => context.graph.nodes.find((node) => node.id === id))
-          .filter((node): node is NonNullable<typeof node> => node !== undefined);
-        const paths = nodes.map((node) => node.path);
-        const cyclePaths = paths.length > 0 ? [...paths, paths[0] ?? ""] : [];
-        return finding(
-          rule,
-          context,
-          nodes[0] === undefined ? undefined : fileIdFromNode(nodes[0]),
-          1,
-          "Circular module dependency",
-          cyclePaths.length > 0
-            ? `Circular dependency: ${cyclePaths.join(" → ")}.`
-            : "A circular dependency was detected.",
-          "Cycles make module initialization order and refactoring harder.",
-          "Extract shared logic into a separate module.",
-          [
-            evidence("cycleLength", cycle.length),
-            evidence("cycleNodes", cycle.nodes),
-            evidence("cyclePaths", cyclePaths),
-          ],
-        );
-      }),
+    (context, rule) => circularDependencyFindings(context, rule, false),
+  ),
+  createRule(
+    "lazy-import-cycle",
+    "Lazy import cycle",
+    "imports",
+    Severity.Warning,
+    (context, rule) => circularDependencyFindings(context, rule, true),
   ),
   createRule(
     "deep-dependency-chain",
@@ -456,6 +439,39 @@ export const INITIAL_RULES: readonly Rule[] = [
     (context, rule) => excessiveFolderFiles(context, rule),
   ),
 ];
+
+function circularDependencyFindings(
+  context: RuleContext,
+  rule: Rule,
+  lazy: boolean,
+): readonly Finding[] {
+  return context.graph.cycles
+    .filter((cycle) => (cycle.isLazy === true) === lazy)
+    .map((cycle) => {
+      const { nodes } = graphRuleIndex(context);
+      const first = nodes.get(cycle.nodes[0] ?? "");
+      const paths = cycle.nodes.map((id) => nodes.get(id)?.path ?? id);
+      const cyclePaths = [...paths, ...paths.slice(0, 1)];
+      const prefix = lazy ? "Lazy circular dependency" : "Circular dependency";
+      return finding(
+        rule,
+        context,
+        first === undefined ? undefined : fileIdFromNode(first),
+        1,
+        lazy ? "Circular dependency through a lazy import" : "Circular module dependency",
+        cyclePaths.length > 0 ? `${prefix}: ${cyclePaths.join(" → ")}.` : `${prefix} was detected.`,
+        lazy
+          ? "Deferred imports can still couple modules when the deferred path is loaded."
+          : "Cycles make module initialization order and refactoring harder.",
+        "Extract shared logic into a separate module.",
+        [
+          evidence("cycleLength", cycle.length),
+          evidence("cycleNodes", cycle.nodes),
+          evidence("cyclePaths", cyclePaths),
+        ],
+      );
+    });
+}
 
 function createRule(
   id: string,

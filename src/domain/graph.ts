@@ -46,6 +46,8 @@ export interface GraphEdge {
 /** A circular path made up of runtime dependencies in the architecture graph. */
 export interface GraphCycle {
   readonly id: string;
+  /** The path requires at least one deferred dependency. */
+  readonly isLazy?: true;
   readonly length: number;
   readonly nodes: readonly string[];
 }

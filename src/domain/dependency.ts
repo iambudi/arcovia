@@ -13,6 +13,7 @@ export interface ImportStatement {
   readonly importedNames?: readonly string[];
   readonly isDynamic: boolean;
   readonly isRequire?: true;
+  readonly isTopLevelAwaited?: true;
   readonly isTypeOnly: boolean;
   readonly line: number;
   readonly source: string;

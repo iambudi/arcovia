@@ -7,13 +7,15 @@ Arcovia looks for signals that make a React or Next.js codebase harder to unders
 
 ## Architecture and dependencies
 
-- Circular runtime module dependencies
+- Circular module dependencies, with critical findings for cycles that can block module initialization and warnings for cycles that require a deferred import
 - Orphan modules
 - Deep dependency chains
 - High fan-in and fan-out modules
 - God modules
 
 Explicit `import type` and `export type` declarations stay in the dependency graph. They do not close runtime cycles or trigger the critical cycle penalty.
+
+The `lazy-import-cycle` rule reports a warning per mutually reachable group with a deferred edge in a cycle. Static value imports, CommonJS `require()`, and directly awaited top-level `import()` can close a critical `no-circular-imports` cycle. If a module pair has both an eager and a deferred import, the eager import determines how that edge participates in cycles.
 
 Deep-chain findings show the longest structural path, which can include type-only dependencies. Braces group mutually reachable modules that count as one step. The god-module rule skips files that only forward exports.
 

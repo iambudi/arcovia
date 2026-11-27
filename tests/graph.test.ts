@@ -157,6 +157,43 @@ describe("ArchitectureGraphBuilder", () => {
     expect(graph.statistics.orphans).toBe(1);
   });
 
+  it("reports overlapping eager and lazy cycles without downgrading the eager cycle", () => {
+    const modules = ["a", "b", "c"].map((id) => createModule(id, id, `src/${id}.ts`));
+    const builder = new ArchitectureGraphBuilder();
+    const eager = [createImport("a", "./b"), createImport("b", "./a"), createImport("c", "./b")];
+    const deferred = createImport("a", "./c", true);
+    const graph = builder.build(createModel(modules, [...eager, deferred]));
+
+    expect(graph.cycles.find((cycle) => !cycle.isLazy)?.nodes).toEqual(["a", "b"]);
+    expect(graph.cycles.find((cycle) => cycle.isLazy)?.nodes).toEqual(["a", "c", "b"]);
+    expect(graph.statistics.cycles).toBe(2);
+    expect(graph.statistics.maxDepth).toBe(0);
+
+    const eagerToC = createImport("a", "./c");
+    for (const imports of [
+      [...eager, deferred, eagerToC],
+      [...eager, eagerToC, deferred],
+    ]) {
+      const mixed = builder.build(createModel(modules, imports));
+      expect(mixed.edges).toEqual(graph.edges);
+      expect(mixed.cycles.some((cycle) => cycle.isLazy)).toBe(false);
+      expect(mixed.cycles.map(({ nodes }) => nodes)).toContainEqual(["a", "b"]);
+    }
+  });
+
+  it("keeps a deferred cycle with a type-only return path structural only", () => {
+    const model = createModel(
+      ["a", "b"].map((id) => createModule(id, id, `src/${id}.ts`)),
+      [createImport("a", "./b", true), { ...createImport("b", "./a"), isTypeOnly: true }],
+    );
+
+    const graph = new ArchitectureGraphBuilder().build(model);
+
+    expect(graph.edges).toHaveLength(2);
+    expect(graph.statistics.maxDepth).toBe(0);
+    expect(graph.cycles).toEqual([]);
+  });
+
   it("handles deep dependency chains and closes them into one cycle without recursion", () => {
     const length = 15_000;
     const modules = Array.from({ length }, (_, index) =>

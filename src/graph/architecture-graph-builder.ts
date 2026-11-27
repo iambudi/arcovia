@@ -31,7 +31,7 @@ export class ArchitectureGraphBuilder {
   ): ArchitectureGraph {
     const moduleByFileId = new Map(model.modules.map((module) => [module.fileId, module]));
     const nodes = new Map(model.modules.map((module) => [module.id, createModuleNode(module)]));
-    const { edges, typeOnlyEdgeIds } = buildEdges(
+    const { edges, eagerEdgeIds, runtimeEdgeIds } = buildEdges(
       [...model.imports, ...reExportDependencies(model)],
       moduleByFileId,
       resolveDependency,
@@ -41,18 +41,31 @@ export class ArchitectureGraphBuilder {
     const immutableEdges = [...edges.values()].sort(sortById);
     validateGraph(immutableNodes, immutableEdges);
     const adjacency = createAdjacency(immutableNodes, immutableEdges);
-    // Structural metrics follow every edge. Cycle findings follow runtime edges.
-    const hasTypeOnlyEdges = typeOnlyEdgeIds.size > 0;
-    const walk = traceDependencies(adjacency, !hasTypeOnlyEdges);
-    const { maxDepth, maxDepthPath } = calculateDepthAndPath(adjacency, walk.finished);
-    const cycles = hasTypeOnlyEdges
-      ? traceDependencies(
+    const allEdgesEager = eagerEdgeIds.size === immutableEdges.length;
+    const walk = traceDependencies(adjacency, allEdgesEager);
+    const structure = findComponents(adjacency, walk.finished);
+    const { maxDepth, maxDepthPath } = calculateDepthAndPath(adjacency, structure);
+    const eagerCycles = allEdgesEager
+      ? walk.cycles
+      : traceDependencies(
           createAdjacency(
             immutableNodes,
-            immutableEdges.filter((edge) => !typeOnlyEdgeIds.has(edge.id)),
+            immutableEdges.filter((edge) => eagerEdgeIds.has(edge.id)),
           ),
-        ).cycles
-      : walk.cycles;
+        ).cycles;
+    let cycles = eagerCycles;
+    if (eagerEdgeIds.size < runtimeEdgeIds.size) {
+      const runtimeEdges = immutableEdges.filter((edge) => runtimeEdgeIds.has(edge.id));
+      const allEdgesRuntime = runtimeEdges.length === immutableEdges.length;
+      const runtime = allEdgesRuntime ? adjacency : createAdjacency(immutableNodes, runtimeEdges);
+      const components = allEdgesRuntime
+        ? structure
+        : findComponents(runtime, traceDependencies(runtime, false).finished);
+      cycles = [
+        ...eagerCycles,
+        ...findLazyCycles(runtime, runtimeEdges, eagerEdgeIds, components.componentByNode),
+      ].sort(sortById);
+    }
     const orphans = immutableNodes
       .filter(
         (node) =>
@@ -96,9 +109,14 @@ function buildEdges(
   moduleByFileId: ReadonlyMap<string, Module>,
   resolveModule: DependencyResolver,
   nodes: Map<string, GraphNode>,
-): { readonly edges: Map<string, GraphEdge>; readonly typeOnlyEdgeIds: ReadonlySet<string> } {
+): {
+  readonly edges: Map<string, GraphEdge>;
+  readonly eagerEdgeIds: ReadonlySet<string>;
+  readonly runtimeEdgeIds: ReadonlySet<string>;
+} {
   const edges = new Map<string, GraphEdge>();
-  const typeOnlyEdgeIds = new Set<string>();
+  const eagerEdgeIds = new Set<string>();
+  const runtimeEdgeIds = new Set<string>();
   for (const statement of imports) {
     const source = moduleByFileId.get(statement.fileId);
     if (source === undefined) continue;
@@ -111,11 +129,9 @@ function buildEdges(
     const edgeKey = `${source.id}:${target.id}`;
     const existing = edges.get(edgeKey);
     const id = existing?.id ?? createId(`edge:${edgeKey}`);
-    // A single runtime declaration is enough to make the deduplicated edge a runtime dependency.
     if (!statement.isTypeOnly) {
-      typeOnlyEdgeIds.delete(id);
-    } else if (existing === undefined) {
-      typeOnlyEdgeIds.add(id);
+      runtimeEdgeIds.add(id);
+      if (!statement.isDynamic || statement.isTopLevelAwaited) eagerEdgeIds.add(id);
     }
     edges.set(edgeKey, {
       id,
@@ -127,7 +143,7 @@ function buildEdges(
       type: EdgeType.Import,
     });
   }
-  return { edges, typeOnlyEdgeIds };
+  return { edges, eagerEdgeIds, runtimeEdgeIds };
 }
 
 function reExportDependencies(model: ProjectModel): readonly ImportStatement[] {
@@ -317,10 +333,12 @@ function countConnectedComponents(adjacency: Adjacency): number {
   return components;
 }
 
-function calculateDepthAndPath(
-  adjacency: Adjacency,
-  finished: readonly string[],
-): { readonly maxDepth: number; readonly maxDepthPath: readonly (readonly string[])[] } {
+interface Components {
+  readonly componentByNode: ReadonlyMap<string, number>;
+  readonly components: readonly (readonly string[])[];
+}
+
+function findComponents(adjacency: Adjacency, finished: readonly string[]): Components {
   const componentByNode = new Map<string, number>();
   const components: string[][] = [];
   // A reverse walk in decreasing finish order groups mutually reachable nodes
@@ -340,7 +358,13 @@ function calculateDepthAndPath(
     }
     components.push(members);
   }
+  return { componentByNode, components };
+}
 
+function calculateDepthAndPath(
+  adjacency: Adjacency,
+  { componentByNode, components }: Components,
+): { readonly maxDepth: number; readonly maxDepthPath: readonly (readonly string[])[] } {
   // Count edges between groups. Within a cycle there is no finite chain length.
   const depths = new Map<number, number>();
   const nextGroups = new Map<number, number>();
@@ -372,6 +396,52 @@ function calculateDepthAndPath(
     if (members !== undefined) maxDepthPath.push(members);
   }
   return { maxDepth, maxDepthPath };
+}
+
+function findLazyCycles(
+  adjacency: Adjacency,
+  runtimeEdges: readonly GraphEdge[],
+  eagerEdgeIds: ReadonlySet<string>,
+  componentByNode: ReadonlyMap<string, number>,
+): readonly GraphCycle[] {
+  const cycles = new Map<number, GraphCycle>();
+  for (const { id, source, target } of runtimeEdges) {
+    if (source === target || eagerEdgeIds.has(id)) continue;
+    const component = componentByNode.get(source);
+    if (
+      component === undefined ||
+      component !== componentByNode.get(target) ||
+      cycles.has(component)
+    ) {
+      continue;
+    }
+    // Find one path back from a deferred edge per mutually reachable group.
+    const predecessor = new Map<string, string>();
+    const queue = [target];
+    predecessor.set(target, target);
+    for (const node of queue) {
+      if (node === source) break;
+      for (const child of adjacency.children.get(node) ?? []) {
+        if (componentByNode.get(child) === component && !predecessor.has(child)) {
+          predecessor.set(child, node);
+          queue.push(child);
+        }
+      }
+    }
+    const path = [source];
+    for (let node = predecessor.get(source); node !== undefined; node = predecessor.get(node)) {
+      path.push(node);
+      if (node === target) break;
+    }
+    const nodes = canonicalizeCycle(path.reverse());
+    cycles.set(component, {
+      id: createId(`cycle:${nodes.join(":")}`),
+      isLazy: true,
+      length: nodes.length,
+      nodes,
+    });
+  }
+  return [...cycles.values()];
 }
 
 function validateGraph(nodes: readonly GraphNode[], edges: readonly GraphEdge[]): void {

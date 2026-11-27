@@ -389,8 +389,25 @@ describe("Arcovia CLI", () => {
       dependency: 'export type { B } from "./b.js"; export const a = 1;',
       cycles: 0,
     },
+    {
+      name: "a lazy dynamic import awaited inside a function",
+      dependency: 'export const a = async () => await import("./b.js");',
+      cycles: 1,
+      lazy: true,
+    },
+    {
+      name: "an unawaited top-level dynamic import",
+      dependency: 'export const a = import("./b.js");',
+      cycles: 1,
+      lazy: true,
+    },
+    {
+      name: "a directly awaited top-level dynamic import",
+      dependency: 'export const a = await (import("./b.js"));',
+      cycles: 1,
+    },
   ])("scores cycles through $name", async (fixture) => {
-    const { dependency, cycles, verbatimModuleSyntax } = fixture;
+    const { dependency, cycles, lazy = false, verbatimModuleSyntax } = fixture;
     const directory = await mkdtemp(join(tmpdir(), "arcovia-cli-runtime-cycles-"));
     try {
       await writeFile(
@@ -420,15 +437,21 @@ describe("Arcovia CLI", () => {
       const report = JSON.parse(
         await readFile(join(directory, ".arcovia-report", "analysis.json"), "utf8"),
       ) as AnalysisJsonFile;
+      const critical = lazy ? 0 : cycles;
       expect(report.graph.edges).toHaveLength(2);
       expect(report.graph.statistics.cycles).toBe(cycles);
-      expect(report.summary.critical).toBe(cycles);
-      expect(report.score.breakdown.criticalRiskAdjustment).toBe(cycles === 0 ? 0 : 10);
+      expect(report.summary.critical).toBe(critical);
+      expect(report.score.breakdown.criticalRiskAdjustment).toBe(critical === 0 ? 0 : 10);
       expect(
         report.findings
           .filter(({ ruleId }) => ruleId === "no-circular-imports")
           .map(({ severity }) => severity),
-      ).toEqual(cycles === 0 ? [] : ["critical"]);
+      ).toEqual(critical === 0 ? [] : ["critical"]);
+      expect(
+        report.findings
+          .filter(({ ruleId }) => ruleId === "lazy-import-cycle")
+          .map(({ severity }) => severity),
+      ).toEqual(lazy ? ["warning"] : []);
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
